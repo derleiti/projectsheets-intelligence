@@ -74,6 +74,7 @@ class Project:
     permissions: dict = field(default_factory=dict)
     approvals: list = field(default_factory=list)
     required_tests: list = field(default_factory=list)
+    github_url: str = ""
 
 
 @dataclass

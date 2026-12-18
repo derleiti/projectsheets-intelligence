@@ -25,3 +25,9 @@
   refuses databases with a newer schema version than the code supports.
 - Dependencies: none (Python stdlib only), so the supply-chain surface is the
   Python interpreter itself. CI runs tests + compileall with no secrets.
+
+GitHub ingestion: token-free by default; optional token only via named env
+var, sent as bearer header, never in snapshots/audit/logs. Owner/repo are
+validated, responses size-capped, redirects/URLs are fixed to
+api.github.com paths built from validated names. Ingest requires a granted
+project and, when the project has a `github_url`, an exact repo match.
