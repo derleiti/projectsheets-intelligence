@@ -7,11 +7,16 @@ Four layers (master prompt) mapped to Slice 1 modules:
 | Project Intelligence | `core.Store` memory, dependency graph, context packages, knowledge exchange |
 | Project Control | tasks + evidence lifecycle, agent profiles/matching, negotiation proposals |
 | Evidence Engine | stage criteria + evidence records, health indicators from snapshots, audit log |
-| Agent Interface | `mcp_server.MCPServer` stdio JSON-RPC, `intel_*` tools |
+| Agent Interface | `mcp_server.MCPServer` JSON-RPC dispatch, `intel_*` tools; stdio + HTTP (`http_server`, POST /v1/mcp) transports; `cli` entry point |
+| Persistence | `persistence.PersistentStore` SQLite snapshot (WAL, transactional, schema-version guard) |
 
 ## Design choices
-- Smallest maintainable architecture: two modules (`core.py`, `mcp_server.py`),
-  in-memory store, stdlib only, no credentials anywhere.
+- Smallest maintainable architecture: `core.py` (domain), `mcp_server.py`
+  (dispatch), `persistence.py` (SQLite), `http_server.py` + `cli.py`
+  (transports), stdlib only, no credentials anywhere.
+- Persistence is a full-state snapshot per mutation (single transaction);
+  at Slice-2 scale this is simpler and safer than per-entity SQL mapping,
+  and preserves JSON id types, versions and audit history exactly.
 - Compatibility: existing production tools (`board_*`, `source_*`) are untouched;
   `intel_*` names cannot collide. Schemas carry `schema_version`.
 - Authorization: the MCP server is constructed with the caller's granted project

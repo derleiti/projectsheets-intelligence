@@ -1,0 +1,195 @@
+"""SQLite persistence for the intelligence store (stdlib only).
+
+The whole store state (projects, memory, tasks+evidence, agents, dependency
+edges, proposals, knowledge, audit log, id sequence) is snapshotted into
+SQLite in a single transaction after every mutating operation. Entity payloads
+are JSON; ids and project ids keep their original JSON types (int/str), so
+versions, verification status and optimistic-locking semantics survive a
+restart unchanged.
+
+A schema-version row guards migrations: a database written by a newer schema
+than this code supports is rejected with a clear error instead of being
+silently misread. Secret-looking fields are rejected before anything is
+written, exactly as in the in-memory core.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from dataclasses import asdict
+
+from .core import (Agent, IntelligenceError, MemoryItem, Project, Store, Task,
+                   assert_no_secrets)
+
+DB_SCHEMA_VERSION = 1
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS entities (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    project_id TEXT,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (kind, id)
+);
+"""
+
+
+class PersistentStore(Store):
+    """Store backed by a SQLite file; loads on open, saves after mutations."""
+
+    def __init__(self, path: str):
+        super().__init__()
+        self.path = path
+        self._lock = threading.RLock()
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.executescript(_DDL)
+        self._check_schema()
+        self._load()
+
+    # -- schema / load / save ---------------------------------------------
+    def _check_schema(self) -> None:
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if row is None:
+            self._conn.execute("INSERT INTO meta VALUES ('schema_version', ?)",
+                               (str(DB_SCHEMA_VERSION),))
+            self._conn.commit()
+            return
+        found = int(row[0])
+        if found > DB_SCHEMA_VERSION:
+            raise IntelligenceError(
+                "schema_too_new",
+                f"database schema version {found} is newer than supported "
+                f"{DB_SCHEMA_VERSION}; upgrade projectsheets-intelligence")
+        if found < DB_SCHEMA_VERSION:  # future migrations land here
+            self._conn.execute(
+                "UPDATE meta SET value=? WHERE key='schema_version'",
+                (str(DB_SCHEMA_VERSION),))
+            self._conn.commit()
+
+    def _snapshot(self) -> dict:
+        snap = {
+            "projects": [asdict(p) for p in self.projects.values()],
+            "memory": [asdict(m) for m in self.memory.values()],
+            "tasks": [asdict(t) for t in self.tasks.values()],
+            "agents": [asdict(a) for a in self.agents.values()],
+            "edges": self.edges,
+            "proposals": self.proposals,
+            "knowledge": list(self.knowledge.values()),
+            "audit": self.audit,
+            "seq": self._seq,
+        }
+        assert_no_secrets(snap)  # never persist credentials
+        return snap
+
+    def save(self) -> None:
+        with self._lock:
+            snap = self._snapshot()
+            rows = []
+            for kind in ("projects", "memory", "tasks", "agents", "knowledge"):
+                for item in snap[kind]:
+                    rows.append((kind, json.dumps(item["id"]),
+                                 json.dumps(item.get("project_id")),
+                                 json.dumps(item)))
+            for kind in ("edges", "proposals", "audit"):
+                rows.append((kind, "all", None, json.dumps(snap[kind])))
+            with self._conn:  # single transaction: all or nothing
+                self._conn.execute("DELETE FROM entities")
+                self._conn.executemany(
+                    "INSERT INTO entities VALUES (?,?,?,?)", rows)
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('seq', ?)",
+                    (str(snap["seq"]),))
+
+    def _load(self) -> None:
+        rows = self._conn.execute(
+            "SELECT kind, payload FROM entities").fetchall()
+        data: dict[str, list] = {}
+        for kind, payload in rows:
+            data.setdefault(kind, []).append(json.loads(payload))
+        for p in data.get("projects", []):
+            project = Project(**p)
+            self.projects[project.id] = project
+        for m in data.get("memory", []):
+            item = MemoryItem(**m)
+            self.memory[item.id] = item
+        for t in data.get("tasks", []):
+            task = Task(**t)
+            self.tasks[task.id] = task
+        for a in data.get("agents", []):
+            agent = Agent(**a)
+            self.agents[agent.id] = agent
+        for k in data.get("knowledge", []):
+            self.knowledge[k["id"]] = k
+        self.edges = data.get("edges", [[]])[0] if data.get("edges") else []
+        self.proposals = (data.get("proposals", [[]])[0]
+                          if data.get("proposals") else [])
+        self.audit = data.get("audit", [[]])[0] if data.get("audit") else []
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key='seq'").fetchone()
+        self._seq = int(row[0]) if row else 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # -- mutating operations persist automatically -------------------------
+    def _mutate(self, fn, *args, **kwargs):
+        with self._lock:
+            result = fn(*args, **kwargs)
+            self.save()
+            return result
+
+    def add_project(self, project):
+        return self._mutate(super().add_project, project)
+
+    def add_memory(self, *args, **kwargs):
+        return self._mutate(super().add_memory, *args, **kwargs)
+
+    def update_memory(self, *args, **kwargs):
+        return self._mutate(super().update_memory, *args, **kwargs)
+
+    def verify_memory(self, *args, **kwargs):
+        return self._mutate(super().verify_memory, *args, **kwargs)
+
+    def add_dependency(self, *args, **kwargs):
+        return self._mutate(super().add_dependency, *args, **kwargs)
+
+    def add_task(self, *args, **kwargs):
+        return self._mutate(super().add_task, *args, **kwargs)
+
+    def record_evidence(self, *args, **kwargs):
+        return self._mutate(super().record_evidence, *args, **kwargs)
+
+    def transition(self, *args, **kwargs):
+        # A failed TESTED transition records the attempt before raising;
+        # persist that record too, then re-raise.
+        with self._lock:
+            try:
+                result = super().transition(*args, **kwargs)
+            except IntelligenceError:
+                self.save()
+                raise
+            self.save()
+            return result
+
+    def register_agent(self, agent):
+        return self._mutate(super().register_agent, agent)
+
+    def propose(self, *args, **kwargs):
+        return self._mutate(super().propose, *args, **kwargs)
+
+    def generate_tasks(self, *args, **kwargs):
+        return self._mutate(super().generate_tasks, *args, **kwargs)
+
+    def publish_knowledge(self, *args, **kwargs):
+        return self._mutate(super().publish_knowledge, *args, **kwargs)
+
+    def verify_knowledge(self, *args, **kwargs):
+        return self._mutate(super().verify_knowledge, *args, **kwargs)
