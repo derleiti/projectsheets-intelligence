@@ -4,6 +4,8 @@ POST /v1/mcp   JSON-RPC 2.0: initialize, ping, tools/list, tools/call,
                dispatched to the same MCPServer as the stdio transport, so
                authorization, pagination and structured errors are identical.
 GET  /health   {"ok": true, "version": ...}
+GET  /dashboard[/project/<id>]  server-rendered HTML (Slice 4), same auth,
+               granted-projects filtering, escaped content, security headers
 
 Security defaults:
 - Binds localhost unless told otherwise.
@@ -20,9 +22,11 @@ from __future__ import annotations
 import hmac
 import json
 import sys
+from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
+from .dashboard import render_portfolio, render_project
 from .mcp_server import MCPServer
 
 MAX_BODY_BYTES = 1_000_000
@@ -48,6 +52,8 @@ def make_handler(mcp: MCPServer, token: str | None = None,
             # One request per connection: unread bodies (413/404/401) can
             # never be misparsed as the next request on a kept-alive socket.
             self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.close_connection = True
             origin = self.headers.get("Origin")
             if allowed_origin and origin == allowed_origin:
@@ -67,12 +73,55 @@ def make_handler(mcp: MCPServer, token: str | None = None,
             presented = header[7:] if header.startswith("Bearer ") else ""
             return bool(presented) and hmac.compare_digest(presented, token)
 
+        def _send_html(self, status: int, text: str):
+            body = text.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; style-src 'unsafe-inline'; "
+                             "base-uri 'none'; form-action 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+
         # -- routes ----------------------------------------------------------
         def do_GET(self):
-            if self.path == "/health":
+            parsed = urlparse(self.path)
+            if parsed.path == "/health":
                 self._send_json(200, {"ok": True, "version": __version__})
-            else:
-                self._error(404, "not_found", f"unknown path: {self.path}")
+                return
+            if parsed.path == "/dashboard" or parsed.path.startswith("/dashboard/project/"):
+                if not self._authorized():
+                    self._error(401, "unauthorized",
+                                "missing or invalid bearer token")
+                    return
+                query = parse_qs(parsed.query)
+                try:
+                    limit = min(100, max(1, int(query.get("limit", ["50"])[0])))
+                    offset = max(0, int(query.get("offset", ["0"])[0]))
+                except ValueError:
+                    self._error(400, "invalid", "limit/offset must be integers")
+                    return
+                granted = sorted(mcp.granted, key=str)
+                if parsed.path == "/dashboard":
+                    self._send_html(200, render_portfolio(
+                        mcp.store, granted, limit=limit, offset=offset))
+                    return
+                raw = parsed.path.rsplit("/", 1)[-1]
+                pid = int(raw) if raw.lstrip("-").isdigit() else raw
+                if pid not in mcp.granted or pid not in mcp.store.projects:
+                    # Generic 404: never leak whether a foreign project exists.
+                    self._send_html(404, "<!DOCTYPE html><title>Not found</title>"
+                                         "<p>Not found.</p>")
+                    return
+                self._send_html(200, render_project(
+                    mcp.store, pid, limit=limit, offset=offset))
+                return
+            self._error(404, "not_found", f"unknown path: {parsed.path}")
 
         def do_OPTIONS(self):
             origin = self.headers.get("Origin")

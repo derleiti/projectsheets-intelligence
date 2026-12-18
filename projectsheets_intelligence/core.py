@@ -129,6 +129,7 @@ class Store:
         self.proposals: list[dict] = []
         self.knowledge: dict[str, dict] = {}
         self.audit: list[dict] = []
+        self.health_reports: dict[str, dict] = {}  # str(project_id) -> latest ingested report
         self._seq = 0
 
     def _id(self, prefix: str) -> str:
@@ -424,6 +425,16 @@ class Store:
         score = round(sum(i["score"] for i in indicators) / len(indicators), 4) if indicators else None
         return {"project_id": project_id, "score": score, "indicators": indicators,
                 "generated_at": now}
+
+    def record_health(self, project_id, health, snapshot_summary=None):
+        """Keep latest ingested health report for the dashboard (redacted)."""
+        self.require_project(project_id)
+        report = {"project_id": project_id, "health": health,
+                  "fetched_at": health.get("generated_at"),
+                  **(snapshot_summary or {})}
+        assert_no_secrets(report)
+        self.health_reports[str(project_id)] = redact(report)
+        return self.health_reports[str(project_id)]
 
     # --- impact analysis + task generation ---------------------------------
     def impact_analysis(self, project_id, proposed_change: dict):

@@ -197,6 +197,12 @@ def ingest_snapshot(store, project_id, snapshot, actor="github-ingest"):
     health = store.project_health(project_id, snapshot["health_input"],
                                   now=snapshot["fetched_at"])
     tasks = store.generate_tasks(project_id, snapshot["findings"])
+    store.record_health(project_id, health, {
+        "repository": snapshot["repository"],
+        "fetched_at": snapshot["fetched_at"],
+        "workflow_runs": snapshot.get("workflow_runs", [])[:20],
+        "default_branch_head": snapshot.get("default_branch_head", {}),
+        "latest_release": snapshot.get("latest_release")})
     store.log(actor, "github.ingest",
               {"project_id": project_id, "repository": snapshot["repository"],
                "head": snapshot["default_branch_head"].get("sha"),

@@ -31,3 +31,11 @@ var, sent as bearer header, never in snapshots/audit/logs. Owner/repo are
 validated, responses size-capped, redirects/URLs are fixed to
 api.github.com paths built from validated names. Ingest requires a granted
 project and, when the project has a `github_url`, an exact repo match.
+
+Dashboard: same bearer-token auth and granted-projects filtering as HTTP
+MCP; a foreign or unknown project id returns a generic 404 that leaks no
+project names. All store content is HTML-escaped and secret-redacted before
+rendering (XSS-tested with script payloads in names/titles). Responses carry
+CSP `default-src 'none'; style-src 'unsafe-inline'`, `X-Content-Type-Options:
+nosniff` and `Referrer-Policy: no-referrer`. Lists are bounded
+(limit clamped to 100).

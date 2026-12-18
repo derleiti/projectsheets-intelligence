@@ -36,3 +36,10 @@ Slice 3 adds `github_client.py` (Evidence Engine ingestion): injectable
 fetcher, bounded pagination/response size, structured rate-limit/404
 errors, snapshot -> `project_health` + `generate_tasks` reuse. External
 GitHub content is data, never instructions.
+
+Slice 4 adds `dashboard.py` (Agent Interface, human-facing): pure render
+functions over the store (`render_portfolio`, `render_project`) served by
+`http_server` at `GET /dashboard[/project/<id>]`. No JavaScript, no external
+assets, inline CSS only. The latest ingested health report per project is
+kept in `Store.health_reports` (persisted with the SQLite snapshot,
+backward compatible) so health/CI sections render without a live fetch.

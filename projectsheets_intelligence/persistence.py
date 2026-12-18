@@ -83,6 +83,7 @@ class PersistentStore(Store):
             "proposals": self.proposals,
             "knowledge": list(self.knowledge.values()),
             "audit": self.audit,
+            "health_reports": self.health_reports,
             "seq": self._seq,
         }
         assert_no_secrets(snap)  # never persist credentials
@@ -97,7 +98,7 @@ class PersistentStore(Store):
                     rows.append((kind, json.dumps(item["id"]),
                                  json.dumps(item.get("project_id")),
                                  json.dumps(item)))
-            for kind in ("edges", "proposals", "audit"):
+            for kind in ("edges", "proposals", "audit", "health_reports"):
                 rows.append((kind, "all", None, json.dumps(snap[kind])))
             with self._conn:  # single transaction: all or nothing
                 self._conn.execute("DELETE FROM entities")
@@ -131,6 +132,8 @@ class PersistentStore(Store):
         self.proposals = (data.get("proposals", [[]])[0]
                           if data.get("proposals") else [])
         self.audit = data.get("audit", [[]])[0] if data.get("audit") else []
+        self.health_reports = (data.get("health_reports", [{}])[0]
+                               if data.get("health_reports") else {})
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='seq'").fetchone()
         self._seq = int(row[0]) if row else 0
@@ -184,6 +187,9 @@ class PersistentStore(Store):
 
     def propose(self, *args, **kwargs):
         return self._mutate(super().propose, *args, **kwargs)
+
+    def record_health(self, *args, **kwargs):
+        return self._mutate(super().record_health, *args, **kwargs)
 
     def generate_tasks(self, *args, **kwargs):
         return self._mutate(super().generate_tasks, *args, **kwargs)
