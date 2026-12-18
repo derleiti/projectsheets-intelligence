@@ -12,6 +12,7 @@ import sys
 from dataclasses import asdict
 
 from .core import SCHEMA_VERSION, Agent, IntelligenceError, Project, Store
+from .github_client import GitHubClient, check_repo_match, ingest_snapshot
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -82,11 +83,18 @@ TOOLS = [
     _tool("intel_knowledge_verify", "Verify shared knowledge with evidence (audited).",
           {**PID, "knowledge_id": {"type": "string"}, "evidence": {"type": "string"}},
           ["project_id", "knowledge_id", "evidence"], False),
+    _tool("intel_github_snapshot", "Live GitHub/CI snapshot for owner/repo (read-only).",
+          {**PID, "owner": {"type": "string"}, "repo": {"type": "string"}},
+          ["project_id", "owner", "repo"], True),
+    _tool("intel_github_ingest", "Ingest GitHub/CI snapshot into health + deduped tasks (no auto merge/deploy).",
+          {**PID, "owner": {"type": "string"}, "repo": {"type": "string"}},
+          ["project_id", "owner", "repo"], False),
 ]
 
 
 class MCPServer:
-    def __init__(self, store: Store, granted_projects, agent_id="anonymous"):
+    def __init__(self, store: Store, granted_projects, agent_id="anonymous", github_client=None):
+        self.github = github_client or GitHubClient()
         self.store = store
         self.granted = set(granted_projects)
         self.agent_id = agent_id
@@ -185,6 +193,13 @@ class MCPServer:
                                       args["author"])
         elif name == "intel_knowledge_list":
             out = s.list_knowledge(pid, **page)
+        elif name in ("intel_github_snapshot", "intel_github_ingest"):
+            project = s.projects.get(pid)
+            if project is not None:
+                check_repo_match(project, args["owner"], args["repo"])
+            snap = self.github.snapshot(args["owner"], args["repo"])
+            out = snap if name == "intel_github_snapshot" else \
+                ingest_snapshot(s, pid, snap, actor=self.agent_id)
         elif name == "intel_knowledge_verify":
             item = s.knowledge.get(args["knowledge_id"])
             if item is None or item["project_id"] != pid:

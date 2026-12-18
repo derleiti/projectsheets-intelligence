@@ -53,3 +53,20 @@ Dashboard UI, live GitHub sync, production integration, ProjectSheets import
 Production changes require Markus's explicit approval.
 
 License: MIT. No external dependencies (Python 3.11+ stdlib only).
+
+## Slice 3: GitHub/CI snapshot ingestion
+
+```bash
+python -m projectsheets_intelligence snapshot derleiti/projectsheets-intelligence
+python -m projectsheets_intelligence snapshot derleiti/projectsheets-intelligence \
+  --ingest --db intel.db --project-id 17 --granted-projects 17
+```
+
+Token-free against the public GitHub API; an optional token is read only
+from the env var named by `--github-token-env` (default `GITHUB_TOKEN`) and
+never logged or stored. Rate-limit/404 abort the whole snapshot with a
+structured error. Ingestion feeds health indicators (timestamp + source,
+stale CI scores 0) and deduplicated tasks linked to their GitHub origin;
+it never auto-merges or auto-deploys. MCP: `intel_github_snapshot` (read),
+`intel_github_ingest` (write, authorized per granted project, repo must
+match the project's `github_url` when set).

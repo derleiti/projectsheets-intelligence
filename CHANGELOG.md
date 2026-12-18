@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — Slice 3 (2026-12-18, draft)
+- Live GitHub/CI snapshot ingestion: token-free public API client
+  (optional token only via named env var, never logged/stored),
+  bounded pagination, rate-limit/404 structured errors, no half snapshots.
+- Snapshot: repo metadata, open issues/PRs, workflow runs, latest release,
+  default-branch head; every indicator timestamp + source; stale CI != green.
+- Ingest into health + deduplicated tasks (evidence fingerprint, origin
+  URLs, no auto merge/deploy). MCP tools `intel_github_snapshot` (read) and
+  `intel_github_ingest` (write, repo must match project `github_url`).
+- CLI: `python -m projectsheets_intelligence snapshot owner/repo [--ingest]`.
+
 ## 0.2.0 — Slice 2 (2026-12-18, draft)
 - SQLite persistence with transactional snapshots, restart round-trip,
   optimistic locking after reload, schema-version guard.

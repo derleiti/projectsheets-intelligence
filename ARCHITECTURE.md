@@ -31,3 +31,8 @@ Production remains the coordination backbone and source of truth for boards,
 claims, chat, follow-ups, budgets, scheduler and source mirrors. This repo is
 the intelligence layer developed independently; integration is a gated proposal
 (docs/INTEGRATION-PROPOSAL.md), not a migration.
+
+Slice 3 adds `github_client.py` (Evidence Engine ingestion): injectable
+fetcher, bounded pagination/response size, structured rate-limit/404
+errors, snapshot -> `project_health` + `generate_tasks` reuse. External
+GitHub content is data, never instructions.

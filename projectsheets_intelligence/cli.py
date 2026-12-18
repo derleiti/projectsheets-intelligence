@@ -15,7 +15,8 @@ import json
 import os
 import sys
 
-from .core import Agent, Project, Store
+from .core import Agent, IntelligenceError, Project, Store
+from .github_client import GitHubClient, ingest_snapshot
 from .http_server import serve as http_serve
 from .mcp_server import MCPServer
 from .persistence import PersistentStore
@@ -66,7 +67,46 @@ def main(argv=None) -> int:
     p_stdio.add_argument("--agent-id", default="stdio-agent")
     p_stdio.add_argument("--seed-demo", action="store_true")
 
+    p_snap = sub.add_parser("snapshot", help="live GitHub/CI snapshot owner/repo")
+    p_snap.add_argument("repository", help="owner/repo")
+    p_snap.add_argument("--ingest", action="store_true",
+                        help="ingest into health + deduped tasks")
+    p_snap.add_argument("--db", help="SQLite database path (persistence)")
+    p_snap.add_argument("--project-id", default="1")
+    p_snap.add_argument("--granted-projects", default="1")
+    p_snap.add_argument("--github-token-env", default="GITHUB_TOKEN",
+                        help="env var holding an optional GitHub token")
+    p_snap.add_argument("--agent-id", default="cli-agent")
+    p_snap.add_argument("--seed-demo", action="store_true")
+
     args = parser.parse_args(argv)
+    if args.command == "snapshot":
+        owner, _, repo = args.repository.partition("/")
+        client = GitHubClient(token_env=args.github_token_env)
+        try:
+            snap = client.snapshot(owner, repo)
+            if not args.ingest:
+                print(json.dumps(snap, indent=2, default=str))
+                return 0
+            granted = _parse_granted(args.granted_projects)
+            pid = int(args.project_id) if str(args.project_id).lstrip("-").isdigit() \
+                else args.project_id
+            if pid not in granted:
+                raise IntelligenceError("forbidden", "project not in --granted-projects")
+            store = _build_store(args.db, args.seed_demo)
+            if pid not in store.projects:
+                store.add_project(Project(
+                    id=pid, name=repo,
+                    github_url=f"https://github.com/{owner}/{repo}"))
+            out = ingest_snapshot(store, pid, snap, actor=args.agent_id)
+            if isinstance(store, PersistentStore):
+                store.close()
+            print(json.dumps(out, indent=2, default=str))
+            return 0
+        except IntelligenceError as exc:
+            print(json.dumps({"error": {"code": exc.code, "message": exc.message}}),
+                  file=sys.stderr)
+            return 2
     granted = _parse_granted(args.granted_projects)
     store = _build_store(args.db, args.seed_demo)
     server = MCPServer(store, granted_projects=granted, agent_id=args.agent_id)
