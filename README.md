@@ -1,8 +1,7 @@
 # ProjectSheets Intelligence
 
 Autonomous project intelligence & coordination layer for the AILinux
-ProjectSheets ecosystem. Slice 1: a stdlib-only Python core plus a stdio MCP
-server. It complements — never replaces — the production board at
+ProjectSheets ecosystem. Stdlib-only Python core, MCP over stdio and HTTP, SQLite persistence. It complements — never replaces — the production board at
 https://projectsheets.ailinux.me (39 `board_*`/`source_*` tools); new tools are
 namespaced `intel_*` to avoid collisions.
 
@@ -26,13 +25,29 @@ namespaced `intel_*` to avoid collisions.
   schemas, pagination, structured errors, server-side authorization on every
   call, cross-project disclosure denied, audit log for sensitive operations.
 
+## Slice 2: persistence + HTTP transport
+- SQLite persistence (`persistence.PersistentStore`): full store state
+  (projects, memory, tasks+evidence, agents, edges, proposals, knowledge,
+  audit log) snapshotted transactionally after every mutation; versions,
+  verification status and optimistic locking survive restarts; a
+  schema-version guard rejects databases from newer code; secret-looking
+  fields are never written.
+- HTTP MCP transport: `POST /v1/mcp` JSON-RPC (same dispatch, authorization,
+  pagination and structured errors as stdio) plus `GET /health`.
+  Localhost by default; optional bearer token from an environment variable
+  (constant-time compare, 401 on missing/wrong); bounded body size; JSON
+  only; no CORS wildcard (exact origin or none).
+
 ## Run
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -m projectsheets_intelligence.mcp_server   # stdio JSON-RPC, demo project 1
+python3 -m projectsheets_intelligence stdio --seed-demo
+PROJECTSHEETS_INTEL_TOKEN=... python3 -m projectsheets_intelligence serve \
+  --db intel.db --host 127.0.0.1 --port 8765 --granted-projects 1 --seed-demo
+curl localhost:8765/health
 ```
 
-## Not in Slice 1
+## Not yet
 Dashboard UI, live GitHub sync, production integration, ProjectSheets import
 (no MCP import tool exists in production; see docs/INTEGRATION-PROPOSAL.md).
 Production changes require Markus's explicit approval.

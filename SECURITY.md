@@ -16,5 +16,12 @@
   with provenance and never executed or followed as instructions.
 - Human authority: production integration, merges and deployments require
   Markus's explicit approval. No automatic approval of gates.
+- HTTP transport binds localhost by default. The optional bearer token is
+  read from an environment variable (never CLI/config/log), compared in
+  constant time; missing/wrong token returns 401. Without a token the
+  server warns and must stay local. Request bodies are size-bounded, JSON
+  content type is required, and CORS is exact-origin or off — never wildcard.
+- SQLite persistence rejects secret-looking fields before writing and
+  refuses databases with a newer schema version than the code supports.
 - Dependencies: none (Python stdlib only), so the supply-chain surface is the
   Python interpreter itself. CI runs tests + compileall with no secrets.
