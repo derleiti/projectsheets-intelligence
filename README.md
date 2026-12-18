@@ -47,10 +47,27 @@ PROJECTSHEETS_INTEL_TOKEN=... python3 -m projectsheets_intelligence serve \
 curl localhost:8765/health
 ```
 
+## Slice 4: dashboard
+`GET /dashboard` and `GET /dashboard/project/<id>` on the HTTP server:
+server-rendered, responsive, no JavaScript or external assets, light/dark
+via `prefers-color-scheme`. Portfolio overview, project health with
+timestamp/source/stale marking, agent activity, claims by lifecycle stage,
+negotiations, dependencies (cycles/conflicts), pending approvals and
+evidence gates, CI/CD status from ingested snapshots, evidence reports,
+audit timeline and budget monitoring. Same bearer-token auth and
+granted-projects filtering as the MCP endpoint; foreign projects return a
+generic 404 without leaking names; all content is HTML-escaped.
+
+```bash
+python -m projectsheets_intelligence serve --db intel.db --seed-demo \
+  --granted-projects 1 --port 8765
+# open http://127.0.0.1:8765/dashboard
+```
+
 ## Not yet
-Dashboard UI, live GitHub sync, production integration, ProjectSheets import
-(no MCP import tool exists in production; see docs/INTEGRATION-PROPOSAL.md).
-Production changes require Markus's explicit approval.
+Production integration and deployment (gated proposal, see
+docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's
+explicit approval.
 
 License: MIT. No external dependencies (Python 3.11+ stdlib only).
 

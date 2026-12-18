@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from .core import Agent, IntelligenceError, Project, Store
 from .github_client import GitHubClient, ingest_snapshot
@@ -37,9 +38,37 @@ def _build_store(db: str | None, seed_demo: bool):
     if seed_demo and 1 not in store.projects:
         store.add_project(Project(
             id=1, name="projectsheets-intelligence",
-            description="Demo project (seeded)"))
-        store.register_agent(Agent(id="demo-agent", capabilities=["python"],
-                                   permissions=[1]))
+            description="Demo project (seeded): autonomous project intelligence",
+            goals=["Verified knowledge", "Evidence-based completion"],
+            approvals=[{"id": "demo-approval", "title": "Approve demo deploy",
+                        "status": "pending"}],
+            required_tests=["python3 -m unittest discover -s tests"],
+            github_url="https://github.com/derleiti/projectsheets-intelligence"))
+        store.register_agent(Agent(
+            id="demo-agent", capabilities=["python", "mcp"], technologies=["python"],
+            permissions=[1], budget=100.0, workload=1,
+            history=[{"task": "seed", "result": "success"}]))
+        store.add_dependency(1, "projectsheets-production", "mcp", ">=1.0")
+        task = store.add_task(1, "Demo evidence lifecycle", origin="seed-demo")
+        store.transition(task.id, "CLAIMED", {"agent": "demo-agent"}, actor="demo-agent")
+        store.transition(task.id, "IMPLEMENTED",
+                         {"implementation_ref": "seed"}, actor="demo-agent")
+        store.propose(task.id, "demo-agent", 2.0, "low", 0.9, ["python"],
+                      "smallest maintainable slice")
+        store.add_memory(1, "decision", "Stdlib only", "No external dependencies.",
+                         origin="seed-demo", author="demo-agent", confidence=0.9)
+        health = store.project_health(1, {
+            "open_issues": 1, "open_pull_requests": 0,
+            "ci": {"status": "success", "finished_at": time.time() - 60,
+                   "source": "seed-demo"},
+            "timestamp": time.time(), "source": "seed-demo"})
+        store.record_health(1, health, {"repository": "derleiti/projectsheets-intelligence",
+                                        "workflow_runs": [{
+                                            "name": "CI", "status": "completed",
+                                            "conclusion": "success",
+                                            "head_sha": "seeddemo",
+                                            "updated_at": time.time() - 60,
+                                            "html_url": "https://github.com/derleiti/projectsheets-intelligence/actions"}]})
     return store
 
 

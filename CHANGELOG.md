@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0 — Slice 4 (2026-12-18, draft)
+- Server-rendered responsive dashboard in the HTTP server:
+  `GET /dashboard` and `GET /dashboard/project/<id>`, no JavaScript, no
+  external assets, inline CSS, light/dark via prefers-color-scheme.
+- Sections: portfolio overview, project health (timestamp + source + stale
+  marking), agent activity, claims/tasks by lifecycle stage, negotiations,
+  dependencies with cycles/conflicts, pending approvals/evidence gates,
+  CI/CD status from ingested snapshots, evidence reports, audit timeline,
+  budget monitoring. Bounded lists via limit/offset (limit clamped to 100).
+- Security: same bearer-token auth as HTTP MCP, granted-projects filtering
+  on every page (foreign project = generic 404, no name leak), all store
+  content HTML-escaped and secret-redacted, CSP `default-src 'none'`,
+  nosniff, no-referrer headers.
+- Latest ingested health report is kept in the store and persisted in
+  SQLite (backward compatible with Slice 2/3 databases).
+- `--seed-demo` now seeds a meaningful demo (agent, task lifecycle,
+  proposal, dependency, approval, health + CI run) for the dashboard.
+
 ## 0.3.0 — Slice 3 (2026-12-18, draft)
 - Live GitHub/CI snapshot ingestion: token-free public API client
   (optional token only via named env var, never logged/stored),
