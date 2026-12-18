@@ -64,6 +64,23 @@ python -m projectsheets_intelligence serve --db intel.db --seed-demo \
 # open http://127.0.0.1:8765/dashboard
 ```
 
+## Slice 5: OAuth resource-server mode (draft)
+Alternative to the static bearer token (mutually exclusive): RFC 9728
+metadata at `GET /.well-known/oauth-protected-resource`, RFC 7662 token
+introspection, scope->tool authorization (`projectsheets:read/write/admin`,
+configurable), granted-projects claim intersected with the server list,
+401/403 `WWW-Authenticate` challenges. Design + verified production
+discovery evidence + open decisions: docs/OAUTH-DESIGN.md. Note: the
+production AS advertises no introspection endpoint yet, so this mode
+cannot validate production tokens until that gated step happens.
+
+```bash
+python -m projectsheets_intelligence serve --seed-demo --granted-projects 1 \
+  --oauth-resource https://intel.example.test/v1/mcp \
+  --oauth-authorization-server https://projectsheets.ailinux.me/oauth \
+  --oauth-introspection-url https://projectsheets.ailinux.me/oauth/introspect
+```
+
 ## Not yet
 Production integration and deployment (gated proposal, see
 docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's
