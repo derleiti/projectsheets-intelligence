@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- docs/INTROSPECTION-PLAN.md: production RFC 7662 introspection endpoint
+  implementation plan (planning only, gated): endpoint spec, caller auth,
+  scopes/consent, threat model, production slices, tests matrix,
+  migration/rollback, deploy gates, Slice 5 cross-check. No production
+  change.
+
 ## 0.5.0 — Slice 5 (2026-12-18, draft)
 - OAuth resource-server mode (alternative to static bearer, mutually
   exclusive): RFC 9728 protected-resource metadata endpoint, RFC 7662
