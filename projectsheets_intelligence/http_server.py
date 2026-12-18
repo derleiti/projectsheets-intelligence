@@ -87,24 +87,42 @@ def make_handler(mcp: MCPServer, token: str | None = None,
             else:
                 self._error(403, "forbidden", "CORS not enabled for this origin")
 
+        def _drain(self, length: int):
+            """Discard an already-announced body (bounded) before an error
+            response, so the client is not still sending when we close
+            (that races into BrokenPipe on the client side)."""
+            remaining = min(length, 4 * max_body)
+            try:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass
+
         def do_POST(self):
-            if self.path != MCP_PATH:
-                self._error(404, "not_found", f"unknown path: {self.path}")
-                return
-            if not self._authorized():
-                self._error(401, "unauthorized", "missing or invalid bearer token")
-                return
-            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
-            if ctype != "application/json":
-                self._error(415, "unsupported_media_type",
-                            "Content-Type must be application/json")
-                return
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 self._error(400, "invalid", "bad Content-Length")
                 return
+            if self.path != MCP_PATH:
+                self._drain(length)
+                self._error(404, "not_found", f"unknown path: {self.path}")
+                return
+            if not self._authorized():
+                self._drain(length)
+                self._error(401, "unauthorized", "missing or invalid bearer token")
+                return
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+            if ctype != "application/json":
+                self._drain(length)
+                self._error(415, "unsupported_media_type",
+                            "Content-Type must be application/json")
+                return
             if length > max_body:
+                self._drain(length)
                 self._error(413, "too_large",
                             f"request body exceeds {max_body} bytes")
                 return
