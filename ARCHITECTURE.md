@@ -37,6 +37,13 @@ fetcher, bounded pagination/response size, structured rate-limit/404
 errors, snapshot -> `project_health` + `generate_tasks` reuse. External
 GitHub content is data, never instructions.
 
+Slice 5 adds `oauth.py` (Agent Interface auth): OAuth resource-server
+mode beside the static bearer token (mutually exclusive). RFC 9728
+metadata + RFC 7662 introspection (injectable fetcher), scope->tool
+authorization in `http_server`, per-request MCP view with the effective
+granted set (claim ∩ server list) and the token subject as agent id.
+Design/gaps: docs/OAUTH-DESIGN.md.
+
 Slice 4 adds `dashboard.py` (Agent Interface, human-facing): pure render
 functions over the store (`render_portfolio`, `render_project`) served by
 `http_server` at `GET /dashboard[/project/<id>]`. No JavaScript, no external

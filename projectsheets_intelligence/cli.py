@@ -20,6 +20,7 @@ from .core import Agent, IntelligenceError, Project, Store
 from .github_client import GitHubClient, ingest_snapshot
 from .http_server import serve as http_serve
 from .mcp_server import MCPServer
+from .oauth import OAuthConfig
 from .persistence import PersistentStore
 
 
@@ -89,6 +90,30 @@ def main(argv=None) -> int:
     p_serve.add_argument("--agent-id", default="http-agent")
     p_serve.add_argument("--seed-demo", action="store_true",
                          help="create demo project 1 if absent")
+    # Slice 5 OAuth resource-server mode (alternative to static token).
+    # Non-secret config may come from PROJECTSHEETS_INTEL_OAUTH_* env vars;
+    # client id/secret only via the env vars named by the *-env flags.
+    p_serve.add_argument("--oauth-resource",
+                         help="resource identifier, e.g. https://host/v1/mcp")
+    p_serve.add_argument("--oauth-authorization-server", action="append",
+                         default=[], help="issuer URL (repeatable)")
+    p_serve.add_argument("--oauth-introspection-url",
+                         help="RFC 7662 introspection endpoint")
+    p_serve.add_argument("--oauth-client-id-env",
+                         default="PROJECTSHEETS_INTEL_OAUTH_CLIENT_ID")
+    p_serve.add_argument("--oauth-client-secret-env",
+                         default="PROJECTSHEETS_INTEL_OAUTH_CLIENT_SECRET")
+    p_serve.add_argument("--oauth-read-scope", default="projectsheets:read")
+    p_serve.add_argument("--oauth-write-scope",
+                         default="projectsheets:write")
+    p_serve.add_argument("--oauth-admin-scope",
+                         default="projectsheets:admin")
+    p_serve.add_argument("--oauth-granted-claim", default="granted_projects")
+    p_serve.add_argument("--oauth-allow-server-granted-without-claim",
+                         action="store_true",
+                         help="allow writes when token has no granted claim")
+    p_serve.add_argument("--oauth-allow-missing-exp", action="store_true")
+    p_serve.add_argument("--oauth-allow-missing-aud", action="store_true")
 
     p_stdio = sub.add_parser("stdio", help="stdio JSON-RPC server")
     p_stdio.add_argument("--db", help="SQLite database path (persistence)")
@@ -159,11 +184,51 @@ def main(argv=None) -> int:
         return 0
 
     token = os.environ.get(args.token_env) or None
+    oauth = None
+    resource = args.oauth_resource or os.environ.get(
+        "PROJECTSHEETS_INTEL_OAUTH_RESOURCE")
+    introspection = args.oauth_introspection_url or os.environ.get(
+        "PROJECTSHEETS_INTEL_OAUTH_INTROSPECTION_URL")
+    issuers = args.oauth_authorization_server or [
+        x for x in os.environ.get(
+            "PROJECTSHEETS_INTEL_OAUTH_AUTHORIZATION_SERVERS",
+            "").split(",") if x]
+    if resource or introspection or issuers:
+        if not (resource and introspection and issuers):
+            print(json.dumps({"error": {"code": "invalid_config",
+                  "message": "OAuth mode needs --oauth-resource, "
+                  "--oauth-introspection-url and at least one "
+                  "--oauth-authorization-server"}}), file=sys.stderr)
+            return 2
+        if token:
+            print(json.dumps({"error": {"code": "invalid_config",
+                  "message": "static bearer token and OAuth mode are "
+                  "mutually exclusive"}}), file=sys.stderr)
+            return 2
+        try:
+            oauth = OAuthConfig(
+                resource=resource, authorization_servers=issuers,
+                introspection_url=introspection,
+                read_scope=args.oauth_read_scope,
+                write_scope=args.oauth_write_scope,
+                admin_scope=args.oauth_admin_scope,
+                granted_claim=args.oauth_granted_claim,
+                client_id_env=args.oauth_client_id_env,
+                client_secret_env=args.oauth_client_secret_env,
+                allow_server_granted_without_claim=(
+                    args.oauth_allow_server_granted_without_claim),
+                allow_missing_exp=args.oauth_allow_missing_exp,
+                allow_missing_aud=args.oauth_allow_missing_aud)
+        except ValueError as exc:
+            print(json.dumps({"error": {"code": "invalid_config",
+                  "message": str(exc)}}), file=sys.stderr)
+            return 2
     httpd = http_serve(server, host=args.host, port=args.port, token=token,
-                       allowed_origin=args.allowed_origin)
+                       allowed_origin=args.allowed_origin, oauth=oauth)
     print(f"projectsheets-intelligence listening on "
           f"http://{args.host}:{args.port}/v1/mcp "
-          f"(granted={granted}, auth={'token' if token else 'none'}, "
+          f"(granted={granted}, "
+          f"auth={'oauth' if oauth else 'token' if token else 'none'}, "
           f"db={args.db or 'in-memory'})", file=sys.stderr)
     try:
         httpd.serve_forever()

@@ -2,4 +2,4 @@
 from .core import (SCHEMA_VERSION, STAGES, Agent, IntelligenceError, Project, Store)
 
 __all__ = ["SCHEMA_VERSION", "STAGES", "Agent", "IntelligenceError", "Project", "Store"]
-__version__ = "0.4.0"
+__version__ = "0.5.0"

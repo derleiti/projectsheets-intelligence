@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — Slice 5 (2026-12-18, draft)
+- OAuth resource-server mode (alternative to static bearer, mutually
+  exclusive): RFC 9728 protected-resource metadata endpoint, RFC 7662
+  introspection validation (active/exp/iss allowlist/aud binding/scope),
+  401/403 WWW-Authenticate challenges, scope->tool authorization
+  (read/write/admin), granted-projects claim intersected with the
+  server list, read-token tools/list filtering.
+- docs/OAUTH-DESIGN.md: production integration design from verified
+  live discovery evidence; production AS advertises no introspection
+  endpoint yet, so production use is gated on that decision.
+- CLI: --oauth-* flags; non-secret config via PROJECTSHEETS_INTEL_OAUTH_*
+  env, client credentials only via named env vars.
+
 ## 0.4.0 — Slice 4 (2026-12-18, draft)
 - Server-rendered responsive dashboard in the HTTP server:
   `GET /dashboard` and `GET /dashboard/project/<id>`, no JavaScript, no

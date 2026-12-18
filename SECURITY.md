@@ -32,6 +32,16 @@ validated, responses size-capped, redirects/URLs are fixed to
 api.github.com paths built from validated names. Ingest requires a granted
 project and, when the project has a `github_url`, an exact repo match.
 
+OAuth mode (Slice 5): this service is a resource server only, never
+issues tokens. Introspection over HTTPS (http only for localhost tests),
+timeout + response-size cap, `active`/`exp`/`iss`-allowlist/`aud`-binding
+validated, read/write/admin scopes gate tools and dashboard, granted
+claim intersected with the server list (no claim = no writes by
+default). Client id/secret and bearer tokens are never logged, stored
+or echoed. Static token + OAuth together is a startup error. Production
+AS currently advertises no introspection endpoint (verified
+2026-12-18); production auth is untouched by this slice.
+
 Dashboard: same bearer-token auth and granted-projects filtering as HTTP
 MCP; a foreign or unknown project id returns a generic 404 that leaks no
 project names. All store content is HTML-escaped and secret-redacted before

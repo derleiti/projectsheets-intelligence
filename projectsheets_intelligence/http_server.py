@@ -27,7 +27,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .dashboard import render_portfolio, render_project
-from .mcp_server import MCPServer
+from .mcp_server import MCPServer, TOOLS
+from .oauth import AuthError, IntrospectionClient, OAuthConfig, Principal
+
+READ_ONLY_TOOLS = {t["name"] for t in TOOLS
+                   if t["annotations"]["readOnlyHint"]}
 
 MAX_BODY_BYTES = 1_000_000
 MCP_PATH = "/v1/mcp"
@@ -35,7 +39,12 @@ MCP_PATH = "/v1/mcp"
 
 def make_handler(mcp: MCPServer, token: str | None = None,
                  allowed_origin: str | None = None,
-                 max_body: int = MAX_BODY_BYTES):
+                 max_body: int = MAX_BODY_BYTES,
+                 oauth: OAuthConfig | None = None):
+    if token is not None and oauth is not None:
+        raise ValueError("static bearer token and OAuth mode are mutually "
+                         "exclusive")
+    introspection = IntrospectionClient(oauth) if oauth else None
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "projectsheets-intelligence"
@@ -44,7 +53,7 @@ def make_handler(mcp: MCPServer, token: str | None = None,
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
         # -- helpers -------------------------------------------------------
-        def _send_json(self, status: int, payload: dict | None):
+        def _send_json(self, status: int, payload: dict | None, extra=None):
             body = b"" if payload is None else json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -54,6 +63,8 @@ def make_handler(mcp: MCPServer, token: str | None = None,
             self.send_header("Connection", "close")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
             self.close_connection = True
             origin = self.headers.get("Origin")
             if allowed_origin and origin == allowed_origin:
@@ -63,8 +74,32 @@ def make_handler(mcp: MCPServer, token: str | None = None,
             if body:
                 self.wfile.write(body)
 
-        def _error(self, status: int, code: str, message: str):
-            self._send_json(status, {"error": {"code": code, "message": message}})
+        def _error(self, status: int, code: str, message: str, extra=None):
+            self._send_json(status, {"error": {"code": code,
+                                               "message": message}},
+                            extra=extra)
+
+        def _auth_error(self, exc: AuthError, scope=None):
+            extra = {}
+            if oauth is not None and exc.status in (401, 403):
+                extra["WWW-Authenticate"] = oauth.www_authenticate(
+                    scope=scope or (oauth.read_scope if exc.status == 401
+                                    else None),
+                    error="insufficient_scope" if exc.status == 403
+                    else "invalid_token")
+            self._error(exc.status, exc.code, exc.message, extra=extra)
+
+        def _principal(self) -> Principal:
+            """Authenticate; raises AuthError. Static/no-auth -> full local
+            principal (localhost dev behaviour unchanged)."""
+            if oauth is None:
+                if token is not None and not self._authorized():
+                    raise AuthError(401, "unauthorized",
+                                    "missing or invalid bearer token")
+                return Principal(subject=mcp.agent_id)
+            header = self.headers.get("Authorization", "")
+            presented = header[7:] if header.startswith("Bearer ") else ""
+            return introspection.authenticate(presented)
 
         def _authorized(self) -> bool:
             if token is None:
@@ -91,13 +126,25 @@ def make_handler(mcp: MCPServer, token: str | None = None,
         # -- routes ----------------------------------------------------------
         def do_GET(self):
             parsed = urlparse(self.path)
+            if oauth is not None and parsed.path in (
+                    "/.well-known/oauth-protected-resource",
+                    "/.well-known/oauth-protected-resource/v1/mcp"):
+                self._send_json(200, oauth.metadata())
+                return
             if parsed.path == "/health":
                 self._send_json(200, {"ok": True, "version": __version__})
                 return
             if parsed.path == "/dashboard" or parsed.path.startswith("/dashboard/project/"):
-                if not self._authorized():
-                    self._error(401, "unauthorized",
-                                "missing or invalid bearer token")
+                try:
+                    principal = self._principal()
+                except AuthError as exc:
+                    self._auth_error(exc)
+                    return
+                if not principal.has("read"):
+                    self._auth_error(AuthError(
+                        403, "insufficient_scope",
+                        "read scope required for dashboard"),
+                        scope=oauth.read_scope if oauth else None)
                     return
                 query = parse_qs(parsed.query)
                 try:
@@ -106,14 +153,15 @@ def make_handler(mcp: MCPServer, token: str | None = None,
                 except ValueError:
                     self._error(400, "invalid", "limit/offset must be integers")
                     return
-                granted = sorted(mcp.granted, key=str)
+                effective = principal.effective_granted(mcp.granted, "read")
+                granted = sorted(effective, key=str)
                 if parsed.path == "/dashboard":
                     self._send_html(200, render_portfolio(
                         mcp.store, granted, limit=limit, offset=offset))
                     return
                 raw = parsed.path.rsplit("/", 1)[-1]
                 pid = int(raw) if raw.lstrip("-").isdigit() else raw
-                if pid not in mcp.granted or pid not in mcp.store.projects:
+                if pid not in effective or pid not in mcp.store.projects:
                     # Generic 404: never leak whether a foreign project exists.
                     self._send_html(404, "<!DOCTYPE html><title>Not found</title>"
                                          "<p>Not found.</p>")
@@ -160,9 +208,11 @@ def make_handler(mcp: MCPServer, token: str | None = None,
                 self._drain(length)
                 self._error(404, "not_found", f"unknown path: {self.path}")
                 return
-            if not self._authorized():
+            try:
+                principal = self._principal()
+            except AuthError as exc:
                 self._drain(length)
-                self._error(401, "unauthorized", "missing or invalid bearer token")
+                self._auth_error(exc)
                 return
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
             if ctype != "application/json":
@@ -188,7 +238,32 @@ def make_handler(mcp: MCPServer, token: str | None = None,
                                       "error": {"code": -32600,
                                                 "message": "invalid request"}})
                 return
-            response = mcp.handle(request)
+            if oauth is not None:
+                level, required = "read", oauth.read_scope
+                if request.get("method") == "tools/call":
+                    name = (request.get("params") or {}).get("name")
+                    if name not in READ_ONLY_TOOLS:
+                        level, required = "write", oauth.write_scope
+                if not principal.has(level):
+                    self._auth_error(AuthError(
+                        403, "insufficient_scope",
+                        f"{level} scope required"), scope=required)
+                    return
+                effective = principal.effective_granted(mcp.granted, level)
+                view = MCPServer(mcp.store, granted_projects=effective,
+                                 agent_id=principal.subject,
+                                 github_client=mcp.github)
+                if request.get("method") == "tools/list" and \
+                        not principal.has("write"):
+                    tools = [t for t in TOOLS
+                             if t["name"] in READ_ONLY_TOOLS]
+                    self._send_json(200, {"jsonrpc": "2.0",
+                                          "id": request.get("id"),
+                                          "result": {"tools": tools}})
+                    return
+                response = view.handle(request)
+            else:
+                response = mcp.handle(request)
             if response is None:  # notification
                 self._send_json(202, None)
             else:
@@ -199,13 +274,19 @@ def make_handler(mcp: MCPServer, token: str | None = None,
 
 def serve(mcp: MCPServer, host: str = "127.0.0.1", port: int = 8765,
           token: str | None = None, allowed_origin: str | None = None,
-          max_body: int = MAX_BODY_BYTES) -> ThreadingHTTPServer:
-    if token is None:
+          max_body: int = MAX_BODY_BYTES,
+          oauth: OAuthConfig | None = None) -> ThreadingHTTPServer:
+    if token is not None and oauth is not None:
+        raise ValueError("static bearer token and OAuth mode are mutually "
+                         "exclusive")
+    if token is None and oauth is None:
         print("WARNING: no bearer token configured; keep this server on "
               "localhost only.", file=sys.stderr)
-    if host not in ("127.0.0.1", "localhost", "::1") and token is None:
+    if host not in ("127.0.0.1", "localhost", "::1") and \
+            token is None and oauth is None:
         print("WARNING: binding non-localhost without a bearer token.",
               file=sys.stderr)
-    httpd = ThreadingHTTPServer((host, port),
-                                make_handler(mcp, token, allowed_origin, max_body))
+    httpd = ThreadingHTTPServer(
+        (host, port),
+        make_handler(mcp, token, allowed_origin, max_body, oauth=oauth))
     return httpd
