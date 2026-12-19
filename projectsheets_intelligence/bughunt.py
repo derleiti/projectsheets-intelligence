@@ -6,7 +6,12 @@ fingerprint, and a finding is only ``confirmed`` after one independent
 review (reviewer != reporter) reproduced it on a stated commit.
 ``fixed`` additionally requires a fix commit, a passed regression test
 result, a regression-test reference, and a Slice 1 evidence artifact
-(no self-attested fixes). Every transition is persisted on the finding
+authored by a DIFFERENT agent than the fix actor (independently
+attested; this is not CI verification -- the artifact content itself
+is not executed or checked server-side). Report retries are truly
+idempotent: a canonical payload hash detects an identical retry,
+which changes nothing (no linked report, no reopen); only a
+content-new report merges/escalates/reopens. Every transition is persisted on the finding
 (actor, note, fix/test data) and in the audit log. Dedup merges new
 reports (severity only escalates, evidence unions, linked report kept)
 and reopens fixed/wontfix/duplicate findings on regression. Reviews on
@@ -29,6 +34,7 @@ Security boundaries (see SECURITY.md):
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 import unicodedata
@@ -63,6 +69,34 @@ def finding_fingerprint(title, category, component, signature) -> str:
     parts = [_normalize(title), _normalize(category),
              _normalize(component), _normalize(signature)]
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
+
+
+def report_payload_hash(reporter, title, severity, category, component,
+                        signature, commit, repro_steps, expected, actual,
+                        environment, evidence_artifact_ids,
+                        regression_test, entry_id) -> str:
+    """Canonical hash of one report payload (incl. reporter).
+
+    An identical retry hashes identically and is an idempotent replay;
+    any content change (severity, commit, evidence, steps, ...) is a
+    new report that may merge/escalate/reopen.
+    """
+    payload = {
+        "reporter": reporter, "title": _normalize(title),
+        "severity": severity, "category": category,
+        "component": _normalize(component),
+        "signature": _normalize(signature),
+        "commit": str(commit).casefold(),
+        "repro_steps": list(repro_steps), "expected": expected,
+        "actual": actual,
+        "environment": dict(sorted((environment or {}).items())),
+        "evidence_artifact_ids": sorted(evidence_artifact_ids or []),
+        "regression_test": regression_test,
+        "entry_id": None if entry_id is None else str(entry_id),
+    }
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
 
 
 class BugHuntMixin:
@@ -296,6 +330,33 @@ class BugHuntMixin:
                          and f["hunt_id"] == hunt["id"]
                          and f["fingerprint"] == fingerprint), None)
         ts = float(now) if now is not None else time.time()
+        payload_hash = report_payload_hash(
+            reporter, title, severity, category, component, signature,
+            commit, steps, expected, actual, env, evidence,
+            regression_test, entry_id)
+        if existing is not None:
+            known = existing.setdefault("payload_hashes", [])
+            if not known:  # legacy finding: seed from its first report
+                known.append(report_payload_hash(
+                    existing["reporter"], existing["title"],
+                    existing["severity"], existing["category"],
+                    existing["component"], existing.get("signature", ""),
+                    existing["commit"], existing["repro_steps"],
+                    existing["expected"], existing["actual"],
+                    existing.get("environment", {}),
+                    existing["evidence_artifact_ids"],
+                    existing.get("regression_test", ""),
+                    existing.get("entry_id")))
+                known.extend(r["payload_hash"] for r in
+                             existing.get("reports", [])
+                             if r.get("payload_hash"))
+            if payload_hash in known:
+                # Idempotent replay: no report appended, no reopen,
+                # no mutation at all.
+                return {**self._finding_view(existing),
+                        "deduplicated": True, "idempotent_replay": True,
+                        "escalated": False, "reopened": False}
+            known.append(payload_hash)
         if existing is not None:    # dedup: merge, never discard new info
             escalated = _SEVERITY_RANK[severity] > \
                 _SEVERITY_RANK[existing["severity"]]
@@ -315,6 +376,7 @@ class BugHuntMixin:
                 "expected": expected, "actual": actual,
                 "environment": env, "evidence_artifact_ids": evidence,
                 "regression_test": regression_test, "entry_id": entry_id,
+                "payload_hash": payload_hash,
                 "injection_markers": markers, "created_at": ts})
             reopened = existing["status"] in (
                 "fixed", "wontfix", "duplicate", "not_reproducible")
@@ -340,6 +402,7 @@ class BugHuntMixin:
                       "escalated": escalated, "reopened": reopened,
                       "commit": commit})
             return {**self._finding_view(existing), "deduplicated": True,
+                    "idempotent_replay": False,
                     "escalated": escalated, "reopened": reopened}
         finding = {
             "id": str(uuid.uuid4()), "hunt_id": hunt["id"],
@@ -353,6 +416,7 @@ class BugHuntMixin:
             "duplicate_of": None, "reporter": reporter,
             "entry_id": entry_id, "fix_commit": None, "test_result": None,
             "transition_note": "", "transitions": [], "reports": [],
+            "payload_hashes": [payload_hash],
             "review_conflict": False, "not_reproducible_conflicts": 0,
             "injection_markers": markers,
             "created_at": ts, "updated_at": ts,
@@ -362,7 +426,8 @@ class BugHuntMixin:
                  {"id": finding["id"], "hunt_id": hunt["id"],
                   "project_id": project_id, "severity": severity,
                   "category": category})
-        return {**self._finding_view(finding), "deduplicated": False}
+        return {**self._finding_view(finding), "deduplicated": False,
+                "idempotent_replay": False}
 
     def list_findings(self, project_id, hunt_id=None, status=None,
                       severity=None, limit=50, offset=0):
@@ -488,6 +553,23 @@ class BugHuntMixin:
         markers: list = []
         notes = self._text("notes", notes, 2000, required=False,
                            markers=markers)
+        # Validate EVERY transition text field in EVERY branch before
+        # anything is persisted/audited (Mistral re-review point 3).
+        if regression_test is not None:
+            regression_test = self._text(
+                "regression_test", regression_test, 500, required=False,
+                markers=markers)
+        if fix_commit is not None:
+            fix_commit = self._text("fix_commit", fix_commit, 64)
+            if not _COMMIT.match(fix_commit):
+                raise IntelligenceError(
+                    "invalid", "fix_commit must be a hex commit id (7..64)")
+        if test_result is not None:
+            test_result = self._text("test_result", test_result, 50,
+                                     markers=markers)
+        if duplicate_of is not None:
+            duplicate_of = self._text("duplicate_of", duplicate_of, 200,
+                                      markers=markers)
         evidence = self._evidence_ids(project_id, evidence_artifact_ids)
         current = finding["status"]
         if to_status == "confirmed":
@@ -511,16 +593,13 @@ class BugHuntMixin:
                 raise IntelligenceError(
                     "invalid", "only a confirmed finding can be fixed "
                                f"(current: {current})")
-            fix_commit = self._text("fix_commit", fix_commit, 64)
-            if not _COMMIT.match(fix_commit):
+            if not fix_commit:
                 raise IntelligenceError(
-                    "invalid", "fix_commit must be a hex commit id (7..64)")
+                    "invalid", "fixed requires a fix_commit")
             if test_result != "passed":
                 raise IntelligenceError(
                     "invalid", "fixed requires test_result='passed'")
-            reg = self._text("regression_test", regression_test, 500,
-                             required=False,
-                             markers=markers) or finding["regression_test"]
+            reg = regression_test or finding["regression_test"]
             if not reg or reg.casefold() == "none":
                 raise IntelligenceError(
                     "invalid", "fixed requires a regression_test reference")
@@ -529,6 +608,16 @@ class BugHuntMixin:
                     "invalid", "fixed requires at least one evidence "
                                "artifact (test/CI proof); self-attested "
                                "test_result is not sufficient")
+            # Independent attestation: at least one evidence artifact
+            # must be authored by a different agent than the fix actor
+            # (author from registry metadata, never a parameter).
+            if not any(self.artifacts[aid].get("created_by") != actor
+                       for aid in evidence if aid in self.artifacts):
+                raise IntelligenceError(
+                    "forbidden",
+                    "fixed requires an evidence artifact authored by a "
+                    "different agent than the fix actor; own artifacts "
+                    "do not attest a fix")
             finding["fix_commit"] = fix_commit
             finding["test_result"] = test_result
             finding["regression_test"] = reg
@@ -579,7 +668,7 @@ class BugHuntMixin:
                   "test_result": test_result if to_status == "fixed"
                   else None,
                   "regression_test": finding.get("regression_test")
-                  if to_status == "fixed" else regression_test,
+                  if to_status == "fixed" else (regression_test or None),
                   "duplicate_of": finding.get("duplicate_of")
                   if to_status == "duplicate" else None,
                   "evidence_artifact_ids": evidence,

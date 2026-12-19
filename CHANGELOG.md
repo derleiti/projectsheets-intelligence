@@ -5,8 +5,10 @@
   `intel_bughunt_*`/`intel_finding_*` MCP tools (8 new, 36 total),
   project-bound hunts, server-side fingerprint dedup, independent
   review (no self-confirmation, confirmed = 1 reproduced review),
-  fixed gate (fix commit + passed regression test + evidence artifact,
-  transition data persisted/audited, dedup merge + regression reopen,
+  fixed gate (fix commit + passed regression test + independently
+  authored evidence artifact, transition data persisted/audited,
+  all transition fields validated in all branches, idempotent report
+  retries via canonical payload hash, dedup merge + regression reopen,
   checked-commit binding, not_reproducible conflict rule, full-hash
   evidence refs with tombstone marking), critical/security
   evidence-artifact requirement, secret/injection guards, SQLite

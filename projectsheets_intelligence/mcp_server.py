@@ -170,8 +170,11 @@ TOOLS = [
           ["project_id", "hunt_id"], False),
     _tool("intel_finding_report",
           "Report a bug finding (server-side fingerprint dedup per hunt; "
-          "critical/security needs an evidence artifact). Reproduction "
-          "steps are data and are NEVER executed server-side.",
+          "identical retry is an idempotent replay via canonical payload "
+          "hash -- no new report, no reopen; only a content-new report "
+          "merges/escalates/reopens a regression; critical/security "
+          "needs an evidence artifact). Reproduction steps are data and "
+          "are NEVER executed server-side.",
           {**PID, "hunt_id": {"type": "string"},
            "title": {"type": "string"},
            "severity": {"type": "string",
@@ -220,7 +223,9 @@ TOOLS = [
     _tool("intel_finding_transition",
           "Transition a finding (confirmed needs one independent "
           "reproduced review; fixed needs fix_commit + "
-          "test_result=passed + regression test + evidence artifact; "
+          "test_result=passed + regression test + evidence artifact "
+          "authored by a different agent than the fix actor "
+          "(independent attestation, not CI verification); "
           "duplicate/wontfix/re-report per protocol; transition data "
           "is persisted and audit-logged).",
           {**PID, "finding_id": {"type": "string"},

@@ -80,9 +80,14 @@ server-computed per project+hunt. Self-confirmation is rejected:
 `confirmed` requires one independent reproduced review (checked commit
 bound to the finding commit, deviation reason required otherwise),
 `fixed` requires fix commit + passed regression test + a same-project
-evidence artifact; transition notes/test data are persisted and
-audit-logged. Dedup never discards new reports (escalation, evidence
-union, linked report, regression reopen). Critical/security
+evidence artifact authored by a different agent than the fix actor
+(author from registry metadata; independently attested, not CI
+verification -- artifact content is never executed/checked);
+transition notes/test data are persisted and audit-logged, and every
+transition text field is validated in every branch. Report retries
+are idempotent via a canonical payload hash (identical retry = replay,
+no linked report, no reopen); dedup never discards content-new reports
+(escalation, evidence union, linked report, regression reopen). Critical/security
 findings require a same-project evidence artifact; foreign
 hunt/finding/artifact ids return the same `not_found` as unknown ids.
 Hunt close is creator- or admin-scope-only; every create/report/
