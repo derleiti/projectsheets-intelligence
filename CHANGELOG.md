@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Slice 6 (draft): Documentation & Knowledge Registry — `intel_doc_*`
+  MCP tools (register/get/search/validate/history), hash-pinned revisions,
+  dedup, freshness/change detection, license/attribution, SSRF +
+  prompt-injection + secret guards, SQLite schema v2 with v1 rollback,
+  docs/KNOWLEDGE-REGISTRY.md incl. Rattle pilot procedure (not installed).
 - docs/INTROSPECTION-PLAN.md: production RFC 7662 introspection endpoint
   implementation plan (planning only, gated): endpoint spec, caller auth,
   scopes/consent, threat model, production slices, tests matrix,

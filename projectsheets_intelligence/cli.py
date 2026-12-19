@@ -90,6 +90,9 @@ def main(argv=None) -> int:
     p_serve.add_argument("--agent-id", default="http-agent")
     p_serve.add_argument("--seed-demo", action="store_true",
                          help="create demo project 1 if absent")
+    p_serve.add_argument("--doc-allowed-hosts",
+                         help="comma-separated doc-source host allowlist "
+                              "(default: built-in documentation hosts)")
     # Slice 5 OAuth resource-server mode (alternative to static token).
     # Non-secret config may come from PROJECTSHEETS_INTEL_OAUTH_* env vars;
     # client id/secret only via the env vars named by the *-env flags.
@@ -120,6 +123,8 @@ def main(argv=None) -> int:
     p_stdio.add_argument("--granted-projects", default="1")
     p_stdio.add_argument("--agent-id", default="stdio-agent")
     p_stdio.add_argument("--seed-demo", action="store_true")
+    p_stdio.add_argument("--doc-allowed-hosts",
+                         help="comma-separated doc-source host allowlist")
 
     p_snap = sub.add_parser("snapshot", help="live GitHub/CI snapshot owner/repo")
     p_snap.add_argument("repository", help="owner/repo")
@@ -163,7 +168,11 @@ def main(argv=None) -> int:
             return 2
     granted = _parse_granted(args.granted_projects)
     store = _build_store(args.db, args.seed_demo)
-    server = MCPServer(store, granted_projects=granted, agent_id=args.agent_id)
+    doc_hosts = ([h.strip().lower() for h in
+                  args.doc_allowed_hosts.split(",") if h.strip()]
+                 if getattr(args, "doc_allowed_hosts", None) else None)
+    server = MCPServer(store, granted_projects=granted, agent_id=args.agent_id,
+                       doc_allowed_hosts=doc_hosts)
 
     if args.command == "stdio":
         for line in sys.stdin:

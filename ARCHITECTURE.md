@@ -50,3 +50,8 @@ functions over the store (`render_portfolio`, `render_project`) served by
 assets, inline CSS only. The latest ingested health report per project is
 kept in `Store.health_reports` (persisted with the SQLite snapshot,
 backward compatible) so health/CI sections render without a live fetch.
+
+Slice 6 adds `registry.py` (Evidence/Knowledge layer): versioned doc
+sources mixed into `Store`, persisted as SQLite schema v2 entities,
+exposed as `intel_doc_*` tools; `errors.py` holds the shared error and
+secret-guard helpers to avoid import cycles.

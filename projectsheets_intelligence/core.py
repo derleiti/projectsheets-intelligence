@@ -19,7 +19,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 SCHEMA_VERSION = "1.0"
-SECRET_KEY = re.compile(r"(token|password|passwd|secret|api[_-]?key|credential|private[_-]?key|authorization|cookie)", re.I)
+from .errors import SECRET_KEY, IntelligenceError, assert_no_secrets, redact  # noqa: E402,F401
+from .registry import RegistryMixin  # noqa: E402
 VERIFICATION = {"verified", "assumption", "proposal"}
 DEP_KINDS = {"project", "library", "api", "mcp", "provider", "build", "release"}
 STAGES = ["PLANNED", "CLAIMED", "IMPLEMENTED", "TESTED", "REVIEWED", "MERGED", "DEPLOYED", "VERIFIED"]
@@ -35,33 +36,8 @@ STAGE_CRITERIA = {
 }
 
 
-class IntelligenceError(Exception):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code, self.message = code, message
-
-
 def _now() -> float:
     return time.time()
-
-
-def assert_no_secrets(obj: Any, path: str = "") -> None:
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if SECRET_KEY.search(str(k)):
-                raise IntelligenceError("secret_field", f"secret-looking field rejected: {path}{k}")
-            assert_no_secrets(v, f"{path}{k}.")
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            assert_no_secrets(v, f"{path}{i}.")
-
-
-def redact(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        return {k: ("[redacted]" if SECRET_KEY.search(str(k)) else redact(v)) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [redact(v) for v in obj]
-    return obj
 
 
 @dataclass
@@ -119,7 +95,7 @@ class Agent:
     history: list = field(default_factory=list)  # {task, result: success|failure}
 
 
-class Store:
+class Store(RegistryMixin):
     def __init__(self):
         self.projects: dict[Any, Project] = {}
         self.memory: dict[str, MemoryItem] = {}
@@ -130,6 +106,8 @@ class Store:
         self.knowledge: dict[str, dict] = {}
         self.audit: list[dict] = []
         self.health_reports: dict[str, dict] = {}  # str(project_id) -> latest ingested report
+        self.doc_sources: dict[str, dict] = {}    # Slice 6 knowledge registry
+        self.doc_revisions: list[dict] = []
         self._seq = 0
 
     def _id(self, prefix: str) -> str:

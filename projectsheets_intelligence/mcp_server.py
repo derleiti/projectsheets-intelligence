@@ -13,6 +13,7 @@ from dataclasses import asdict
 
 from .core import SCHEMA_VERSION, Agent, IntelligenceError, Project, Store
 from .github_client import GitHubClient, check_repo_match, ingest_snapshot
+from .registry import DEFAULT_ALLOWED_HOSTS
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -89,12 +90,44 @@ TOOLS = [
     _tool("intel_github_ingest", "Ingest GitHub/CI snapshot into health + deduped tasks (no auto merge/deploy).",
           {**PID, "owner": {"type": "string"}, "repo": {"type": "string"}},
           ["project_id", "owner", "repo"], False),
+    _tool("intel_doc_register", "Register versioned doc source (hash-pinned, license required, SSRF-guarded fetch).",
+          {**PID, "title": {"type": "string"}, "url": {"type": "string"},
+           "content": {"type": "string"}, "fetch": {"type": "boolean"},
+           "version_label": {"type": "string"}, "license": {"type": "string"},
+           "attribution": {"type": "string"},
+           "dependencies": {"type": "array", "items": {"type": "string"}},
+           "skills": {"type": "array", "items": {"type": "string"}},
+           "associated_project_ids": {"type": "array"},
+           "fresh_ttl_seconds": {"type": "integer"}},
+          ["project_id", "title", "url", "license", "attribution"], False),
+    _tool("intel_doc_get", "Get doc source content (untrusted data; optional pinned revision/hash).",
+          {**PID, "source_id": {"type": "string"},
+           "revision": {"type": "integer"},
+           "content_hash": {"type": "string"}},
+          ["project_id", "source_id"], True),
+    _tool("intel_doc_search", "Search doc sources by terms/dependency/skill within granted project.",
+          {**PID, "query": {"type": "string"},
+           "dependency": {"type": "string"}, "skill": {"type": "string"},
+           **PAGE}, ["project_id"], True),
+    _tool("intel_doc_validate", "Validate doc source URL/hash/license/freshness (no fetch).",
+          {**PID, "source_id": {"type": "string"}},
+          ["project_id", "source_id"], True),
+    _tool("intel_doc_history", "Revision history of a doc source (hashes, no content).",
+          {**PID, "source_id": {"type": "string"}, **PAGE},
+          ["project_id", "source_id"], True),
 ]
 
 
 class MCPServer:
-    def __init__(self, store: Store, granted_projects, agent_id="anonymous", github_client=None):
+    def __init__(self, store: Store, granted_projects, agent_id="anonymous",
+                 github_client=None, doc_allowed_hosts=None,
+                 doc_resolver=None, doc_fetcher=None):
         self.github = github_client or GitHubClient()
+        self.doc_allowed_hosts = (tuple(doc_allowed_hosts)
+                                  if doc_allowed_hosts is not None
+                                  else DEFAULT_ALLOWED_HOSTS)
+        self.doc_resolver = doc_resolver
+        self.doc_fetcher = doc_fetcher
         self.store = store
         self.granted = set(granted_projects)
         self.agent_id = agent_id
@@ -205,6 +238,40 @@ class MCPServer:
             if item is None or item["project_id"] != pid:
                 raise IntelligenceError("forbidden", "knowledge does not belong to granted project")
             out = s.verify_knowledge(args["knowledge_id"], self.agent_id, args["evidence"])
+
+        elif name == "intel_doc_register":
+            assoc = args.get("associated_project_ids") or []
+            if any(a not in self.granted for a in assoc):
+                raise IntelligenceError(
+                    "forbidden",
+                    "associated projects must all be granted to this agent")
+            out = s.register_doc_source(
+                pid, args["title"], args["url"], author=self.agent_id,
+                content=args.get("content"), fetch=bool(args.get("fetch")),
+                version_label=args.get("version_label", ""),
+                license_name=args["license"],
+                attribution=args["attribution"],
+                dependencies=args.get("dependencies"),
+                skills=args.get("skills"), associated_project_ids=assoc,
+                fresh_ttl_seconds=args.get(
+                    "fresh_ttl_seconds", 7 * 24 * 3600),
+                allowed_hosts=self.doc_allowed_hosts,
+                resolver=self.doc_resolver, fetcher=self.doc_fetcher)
+        elif name == "intel_doc_get":
+            out = s.get_doc_source(args["source_id"], project_id=pid,
+                                   revision=args.get("revision"),
+                                   content_hash_pin=args.get("content_hash"))
+        elif name == "intel_doc_search":
+            out = s.search_doc_sources(pid, query=args.get("query", ""),
+                                       dependency=args.get("dependency"),
+                                       skill=args.get("skill"), **page)
+        elif name == "intel_doc_validate":
+            out = s.validate_doc_source(
+                args["source_id"], project_id=pid,
+                allowed_hosts=self.doc_allowed_hosts,
+                resolver=self.doc_resolver)
+        elif name == "intel_doc_history":
+            out = s.doc_history(args["source_id"], project_id=pid, **page)
         else:  # pragma: no cover
             raise IntelligenceError("not_found", f"unimplemented tool: {name}")
         return {"isError": False, "structuredContent": out,

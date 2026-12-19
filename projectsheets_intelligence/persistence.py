@@ -23,7 +23,7 @@ from dataclasses import asdict
 from .core import (Agent, IntelligenceError, MemoryItem, Project, Store, Task,
                    assert_no_secrets)
 
-DB_SCHEMA_VERSION = 1
+DB_SCHEMA_VERSION = 2  # v2: Slice 6 doc_sources/doc_revisions (additive)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -84,6 +84,8 @@ class PersistentStore(Store):
             "knowledge": list(self.knowledge.values()),
             "audit": self.audit,
             "health_reports": self.health_reports,
+            "doc_sources": list(self.doc_sources.values()),
+            "doc_revisions": self.doc_revisions,
             "seq": self._seq,
         }
         assert_no_secrets(snap)  # never persist credentials
@@ -93,12 +95,14 @@ class PersistentStore(Store):
         with self._lock:
             snap = self._snapshot()
             rows = []
-            for kind in ("projects", "memory", "tasks", "agents", "knowledge"):
+            for kind in ("projects", "memory", "tasks", "agents", "knowledge",
+                         "doc_sources"):
                 for item in snap[kind]:
                     rows.append((kind, json.dumps(item["id"]),
                                  json.dumps(item.get("project_id")),
                                  json.dumps(item)))
-            for kind in ("edges", "proposals", "audit", "health_reports"):
+            for kind in ("edges", "proposals", "audit", "health_reports",
+                         "doc_revisions"):
                 rows.append((kind, "all", None, json.dumps(snap[kind])))
             with self._conn:  # single transaction: all or nothing
                 self._conn.execute("DELETE FROM entities")
@@ -134,6 +138,11 @@ class PersistentStore(Store):
         self.audit = data.get("audit", [[]])[0] if data.get("audit") else []
         self.health_reports = (data.get("health_reports", [{}])[0]
                                if data.get("health_reports") else {})
+        # v1 databases have no doc entities: additive migration, defaults empty.
+        for d in data.get("doc_sources", []):
+            self.doc_sources[d["id"]] = d
+        self.doc_revisions = (data.get("doc_revisions", [[]])[0]
+                              if data.get("doc_revisions") else [])
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='seq'").fetchone()
         self._seq = int(row[0]) if row else 0
@@ -199,3 +208,22 @@ class PersistentStore(Store):
 
     def verify_knowledge(self, *args, **kwargs):
         return self._mutate(super().verify_knowledge, *args, **kwargs)
+
+    def register_doc_source(self, *args, **kwargs):
+        return self._mutate(super().register_doc_source, *args, **kwargs)
+
+
+def rollback_to_v1(path: str) -> None:
+    """Roll a v2 database back to schema v1: drop Slice-6 doc entities and
+    reset the schema marker, preserving all v1 data. Operator-invoked only;
+    take a file backup first."""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM entities WHERE kind IN "
+                "('doc_sources', 'doc_revisions')")
+            conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('schema_version', '1')")
+    finally:
+        conn.close()
