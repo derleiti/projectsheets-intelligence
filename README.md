@@ -107,6 +107,36 @@ SQLite snapshot (schema v3, additive, v2 rollback helper). Retention
 is unlimited until the owner deletes (tombstone; no agent delete tool).
 28 `intel_*` tools total. Board entry 308.
 
+## Research Slice 2: Bug-Hunt Protocol (draft)
+Project-bound bug hunts with deduplicated, independently reviewable
+findings. MCP: `intel_bughunt_create`/`intel_bughunt_close` (write),
+`intel_bughunt_list` (read, with finding counts),
+`intel_finding_report` (write, idempotent: fingerprint dedup over
+normalized title+category+component+signature plus a canonical payload
+hash -- an identical retry is a replay that changes nothing, only a
+content-new report merges/escalates/reopens),
+`intel_finding_list`/`intel_finding_get` (read),
+`intel_finding_review` (write; reviewer != reporter),
+`intel_finding_transition` (write). Defaults (Markus 2026-12-19):
+hunt per project, `confirmed` needs one independent reproduced review
+on a checked commit, severity low/medium/high/critical, no automatic
+board entry (optional `entry_id` reference only). `fixed` requires
+fix commit + `test_result=passed` + regression-test reference + a
+Slice 1 evidence artifact authored by a different agent than the fix
+actor (independently attested; the artifact content is not executed or
+CI-verified server-side); every transition
+(actor, note, fix/test data) is persisted on the finding and in the
+audit log. Dedup merges reports (severity only escalates, evidence
+unions, linked report kept) and reopens fixed/wontfix/duplicate
+findings on regression. Reviews must check the finding's commit or
+state a deviation reason; a later not_reproducible verdict flags a
+conflict instead of silently downgrading a confirmed finding (two
+distinct reviewers can downgrade reproduced). Evidence refs carry the
+full SHA-256 and mark tombstoned artifacts. Critical/security
+findings require a Slice 1 evidence artifact from the same project. Reproduction steps are data and are never executed
+server-side. SQLite schema v4 (additive, v3 rollback helper).
+36 `intel_*` tools total.
+
 ## Not yet
 Production integration and deployment (gated proposal, see
 docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's

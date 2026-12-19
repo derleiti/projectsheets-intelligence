@@ -253,7 +253,8 @@ def make_handler(mcp: MCPServer, token: str | None = None,
                 effective = principal.effective_granted(mcp.granted, level)
                 view = MCPServer(mcp.store, granted_projects=effective,
                                  agent_id=principal.subject,
-                                 github_client=mcp.github)
+                                 github_client=mcp.github,
+                                 is_owner=principal.has("admin"))
                 if request.get("method") == "tools/list" and \
                         not principal.has("write"):
                     tools = [t for t in TOOLS
