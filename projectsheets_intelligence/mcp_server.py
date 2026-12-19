@@ -31,6 +31,11 @@ def _tool(name, description, properties, required, read_only,
 
 
 PID = {"project_id": {"type": ["integer", "string"]}}
+WINDOW = {"days": {"type": "integer", "minimum": 1, "maximum": 366},
+          "from": {"type": "string"}, "to": {"type": "string"},
+          "sections": {"type": "array", "items": {"type": "string",
+                       "enum": ["bughunt", "artifacts", "knowledge",
+                                "audit", "health", "board"]}}}
 PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 200},
         "offset": {"type": "integer", "minimum": 0}}
 
@@ -240,6 +245,28 @@ TOOLS = [
                                      "items": {"type": "string"}},
            "notes": {"type": "string"}},
           ["project_id", "finding_id", "to_status"], False),
+    _tool("intel_metrics_project",
+          "Read-only metrics for one granted project (bug-hunt, "
+          "artifacts, knowledge, audit, health; board metrics are "
+          "null + source_unavailable, Weg A, never estimated). Every "
+          "metric carries source + n; rates carry fraction + "
+          "small_sample below n=5; durations are medians; stale "
+          "health (>24h) is never counted fresh. Window: days "
+          "(default 30, max 366) or from/to ISO-8601, from inclusive, "
+          "to exclusive, UTC. No contents/titles.",
+          {**PID, **WINDOW}, ["project_id"], True),
+    _tool("intel_metrics_agent",
+          "Read-only single-agent metrics aggregated only over the "
+          "caller's granted projects (no comparison, no ranking, no "
+          "contents, no activity timeline). Same window/honesty rules "
+          "as intel_metrics_project.",
+          {"agent_id": {"type": "string"}, **WINDOW}, ["agent_id"], True),
+    _tool("intel_metrics_overview",
+          "Read-only compact metrics for all granted projects "
+          "(paginated, max 100/page, sorted by project_id, no quality "
+          "ranking). Same window/honesty rules as "
+          "intel_metrics_project.",
+          {**{k: v for k, v in WINDOW.items() if k != "sections"}, **PAGE}, [], True),
 ]
 
 
@@ -289,11 +316,16 @@ class MCPServer:
                 "error": {"code": code, "message": message,
                           "data": {"schema_version": SCHEMA_VERSION}}}
 
-    def _authorize(self, args: dict):
+    def _authorize(self, args: dict, name=None):
+        if name in ("intel_metrics_agent", "intel_metrics_overview"):
+            return  # scoped to self.granted inside the store call
         pid = args.get("project_id")
         if pid is None:
             raise IntelligenceError("invalid", "project_id is required")
         if pid not in self.granted:
+            if name == "intel_metrics_project":
+                raise IntelligenceError("not_found",
+                                        "project not found")
             raise IntelligenceError("forbidden",
                                     "project not granted to this agent; cross-project "
                                     "disclosure denied")
@@ -302,8 +334,8 @@ class MCPServer:
         known = {t["name"] for t in TOOLS}
         if name not in known:
             raise IntelligenceError("not_found", f"unknown tool: {name}")
-        self._authorize(args)  # server-side authorization on every call
-        s, pid = self.store, args["project_id"]
+        self._authorize(args, name)  # server-side authorization on every call
+        s, pid = self.store, args.get("project_id")
         page = {"limit": min(int(args.get("limit", 50)), 200),
                 "offset": int(args.get("offset", 0))}
         if name == "intel_project_context":
@@ -457,6 +489,21 @@ class MCPServer:
                 duplicate_of=args.get("duplicate_of"),
                 evidence_artifact_ids=args.get("evidence_artifact_ids"),
                 notes=args.get("notes", ""), is_owner=self.is_owner)
+        elif name == "intel_metrics_project":
+            out = s.metrics_project(
+                pid, days=args.get("days"), date_from=args.get("from"),
+                date_to=args.get("to"), sections=args.get("sections"))
+        elif name == "intel_metrics_agent":
+            out = s.metrics_agent(
+                args["agent_id"], self.granted, days=args.get("days"),
+                date_from=args.get("from"), date_to=args.get("to"),
+                sections=args.get("sections"))
+        elif name == "intel_metrics_overview":
+            out = s.metrics_overview(
+                self.granted, days=args.get("days"),
+                date_from=args.get("from"), date_to=args.get("to"),
+                limit=min(int(args.get("limit", 50)), 100),
+                offset=int(args.get("offset", 0)))
         else:  # pragma: no cover
             raise IntelligenceError("not_found", f"unimplemented tool: {name}")
         text_out = out

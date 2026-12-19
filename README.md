@@ -137,6 +137,24 @@ findings require a Slice 1 evidence artifact from the same project. Reproduction
 server-side. SQLite schema v4 (additive, v3 rollback helper).
 36 `intel_*` tools total.
 
+## Research Slice 3: Metrics (draft)
+Read-only aggregation over existing intelligence data, no new write
+surface, no contents/titles. MCP: `intel_metrics_project`,
+`intel_metrics_agent`, `intel_metrics_overview` (all read, read scope).
+Defaults (Markus 2026-12-19): window 30 days (max 366) or from/to
+ISO-8601, from inclusive / to exclusive, UTC; no agent comparison or
+ranking; MCP only, dashboard later; Weg A -- board metrics (claims,
+approvals, budgets, entries) are `null` + `source_unavailable: board`,
+never estimated from intelligence data. Honesty rules: every metric
+carries source + sample size n, rates carry fraction and
+`small_sample` below n=5, durations are medians (p90 from n>=10),
+missing data is null + reason (never 0 for unknown), stale health
+snapshots (>24 h) are marked stale and never counted fresh,
+aggregation is on-read with a scan cap that sets `truncated` instead
+of silently returning partial numbers. Foreign project ids return
+`not_found`; agent/overview aggregate only over granted projects.
+39 `intel_*` tools total. Board entry 310.
+
 ## Not yet
 Production integration and deployment (gated proposal, see
 docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's

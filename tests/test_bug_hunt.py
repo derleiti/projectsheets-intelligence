@@ -275,7 +275,7 @@ class BugHuntTest(unittest.TestCase):
 
 class BugHuntMcpTest(unittest.TestCase):
     def test_tools_annotations_and_scope(self):
-        self.assertEqual(len(TOOLS), 36)
+        self.assertEqual(len(TOOLS), 39)
         by_name = {t["name"]: t for t in TOOLS}
         for name in ("intel_bughunt_list", "intel_finding_list",
                      "intel_finding_get"):
