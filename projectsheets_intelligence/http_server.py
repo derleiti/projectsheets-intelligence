@@ -33,7 +33,8 @@ from .oauth import AuthError, IntrospectionClient, OAuthConfig, Principal
 READ_ONLY_TOOLS = {t["name"] for t in TOOLS
                    if t["annotations"]["readOnlyHint"]}
 
-MAX_BODY_BYTES = 1_000_000
+# 10 MiB artifact as Base64 is ~14 MB on the wire; bound stays finite.
+MAX_BODY_BYTES = 15_000_000
 MCP_PATH = "/v1/mcp"
 
 

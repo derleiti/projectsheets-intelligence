@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Research Slice 1 (draft): Artifact Registry — `intel_artifact_*` MCP
+  tools (register/get/list/verify, 28 tools total), immutable
+  project-bound artifacts, server-computed SHA-256, idempotency per
+  project+hash+kind, strict Base64 with 10 MiB cap, MIME allowlist
+  with magic-byte checks (no SVG/HTML/archives), secret + injection
+  guards, disk byte storage beside the DB, SQLite schema v3 with v2
+  rollback, owner-tombstone deletion (no agent delete tool), board
+  entry 308. No merge/deploy without Markus's go.
 - Slice 6 (draft): Documentation & Knowledge Registry — `intel_doc_*`
   MCP tools (register/get/search/validate/history), hash-pinned revisions,
   dedup, freshness/change detection, license/attribution, SSRF +

@@ -92,6 +92,21 @@ content is untrusted data with an explicit instruction boundary.
 SQLite schema v2 (additive, v1 rollback helper). Design + Rattle pilot
 notes: docs/KNOWLEDGE-REGISTRY.md.
 
+## Research Slice 1: Artifact Registry (draft)
+Immutable, project-bound research artifacts (screenshots, diagrams,
+datasets, benchmark reports, logs) addressed by id + server-computed
+SHA-256. MCP: `intel_artifact_register` (write, idempotent per
+project+hash+kind), `intel_artifact_get`/`intel_artifact_list`/
+`intel_artifact_verify` (read, audit-logged get/verify). Content is
+strict Base64, max 10 MiB, MIME allowlist png/jpeg/webp/json/csv/md/
+txt/pdf verified by magic bytes / strict parsing — no SVG, HTML,
+archives or executables; secret-looking text is rejected; content is
+untrusted data with an instruction boundary. Bytes live under random
+names in `<db-dir>/artifacts` (or `--artifact-dir`), metadata in the
+SQLite snapshot (schema v3, additive, v2 rollback helper). Retention
+is unlimited until the owner deletes (tombstone; no agent delete tool).
+28 `intel_*` tools total. Board entry 308.
+
 ## Not yet
 Production integration and deployment (gated proposal, see
 docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's

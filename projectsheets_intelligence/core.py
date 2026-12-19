@@ -20,6 +20,7 @@ from typing import Any
 
 SCHEMA_VERSION = "1.0"
 from .errors import SECRET_KEY, IntelligenceError, assert_no_secrets, redact  # noqa: E402,F401
+from .artifacts import ArtifactMixin  # noqa: E402
 from .registry import RegistryMixin  # noqa: E402
 VERIFICATION = {"verified", "assumption", "proposal"}
 DEP_KINDS = {"project", "library", "api", "mcp", "provider", "build", "release"}
@@ -95,8 +96,8 @@ class Agent:
     history: list = field(default_factory=list)  # {task, result: success|failure}
 
 
-class Store(RegistryMixin):
-    def __init__(self):
+class Store(RegistryMixin, ArtifactMixin):
+    def __init__(self, artifact_dir=None):
         self.projects: dict[Any, Project] = {}
         self.memory: dict[str, MemoryItem] = {}
         self.tasks: dict[str, Task] = {}
@@ -108,6 +109,9 @@ class Store(RegistryMixin):
         self.health_reports: dict[str, dict] = {}  # str(project_id) -> latest ingested report
         self.doc_sources: dict[str, dict] = {}    # Slice 6 knowledge registry
         self.doc_revisions: list[dict] = []
+        self.artifacts: dict[str, dict] = {}      # Research Slice 1 registry
+        self.artifact_dir = artifact_dir          # None = in-memory bytes
+        self._artifact_bytes: dict[str, bytes] = {}
         self._seq = 0
 
     def _id(self, prefix: str) -> str:

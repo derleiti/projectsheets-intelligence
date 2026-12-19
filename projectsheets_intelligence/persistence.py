@@ -23,7 +23,7 @@ from dataclasses import asdict
 from .core import (Agent, IntelligenceError, MemoryItem, Project, Store, Task,
                    assert_no_secrets)
 
-DB_SCHEMA_VERSION = 2  # v2: Slice 6 doc_sources/doc_revisions (additive)
+DB_SCHEMA_VERSION = 3  # v2: doc registry; v3: artifact metadata (additive)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -40,8 +40,12 @@ CREATE TABLE IF NOT EXISTS entities (
 class PersistentStore(Store):
     """Store backed by a SQLite file; loads on open, saves after mutations."""
 
-    def __init__(self, path: str):
-        super().__init__()
+    def __init__(self, path: str, artifact_dir: str | None = None):
+        # Artifact bytes live beside the DB (never in the snapshot, never
+        # in a webroot); metadata is snapshotted like other entities.
+        parent_dir = os.path.dirname(os.path.abspath(path))
+        super().__init__(artifact_dir=artifact_dir or
+                         os.path.join(parent_dir, "artifacts"))
         self.path = path
         self._lock = threading.RLock()
         parent = os.path.dirname(os.path.abspath(path))
@@ -85,6 +89,7 @@ class PersistentStore(Store):
             "audit": self.audit,
             "health_reports": self.health_reports,
             "doc_sources": list(self.doc_sources.values()),
+            "artifacts": list(self.artifacts.values()),
             "doc_revisions": self.doc_revisions,
             "seq": self._seq,
         }
@@ -96,7 +101,7 @@ class PersistentStore(Store):
             snap = self._snapshot()
             rows = []
             for kind in ("projects", "memory", "tasks", "agents", "knowledge",
-                         "doc_sources"):
+                         "doc_sources", "artifacts"):
                 for item in snap[kind]:
                     rows.append((kind, json.dumps(item["id"]),
                                  json.dumps(item.get("project_id")),
@@ -143,6 +148,9 @@ class PersistentStore(Store):
             self.doc_sources[d["id"]] = d
         self.doc_revisions = (data.get("doc_revisions", [[]])[0]
                               if data.get("doc_revisions") else [])
+        # v1/v2 databases have no artifact entities: additive, defaults empty.
+        for a in data.get("artifacts", []):
+            self.artifacts[a["id"]] = a
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='seq'").fetchone()
         self._seq = int(row[0]) if row else 0
@@ -212,9 +220,22 @@ class PersistentStore(Store):
     def register_doc_source(self, *args, **kwargs):
         return self._mutate(super().register_doc_source, *args, **kwargs)
 
+    def register_artifact(self, *args, **kwargs):
+        return self._mutate(super().register_artifact, *args, **kwargs)
+
+    def get_artifact(self, *args, **kwargs):
+        # Read, but audit-logged: persist the audit entry.
+        return self._mutate(super().get_artifact, *args, **kwargs)
+
+    def verify_artifact(self, *args, **kwargs):
+        return self._mutate(super().verify_artifact, *args, **kwargs)
+
+    def tombstone_artifact(self, *args, **kwargs):
+        return self._mutate(super().tombstone_artifact, *args, **kwargs)
+
 
 def rollback_to_v1(path: str) -> None:
-    """Roll a v2 database back to schema v1: drop Slice-6 doc entities and
+    """Roll a v2/v3 database back to schema v1: drop doc/artifact entities and
     reset the schema marker, preserving all v1 data. Operator-invoked only;
     take a file backup first."""
     conn = sqlite3.connect(path)
@@ -222,8 +243,23 @@ def rollback_to_v1(path: str) -> None:
         with conn:
             conn.execute(
                 "DELETE FROM entities WHERE kind IN "
-                "('doc_sources', 'doc_revisions')")
+                "('doc_sources', 'doc_revisions', 'artifacts')")
             conn.execute(
                 "INSERT OR REPLACE INTO meta VALUES ('schema_version', '1')")
+    finally:
+        conn.close()
+
+
+def rollback_to_v2(path: str) -> None:
+    """Roll a v3 database back to schema v2: drop artifact metadata and
+    reset the schema marker, preserving all v2 data. Artifact byte files
+    beside the DB are left for the operator to remove. Backup first."""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM entities WHERE kind = 'artifacts'")
+            conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('schema_version', '2')")
     finally:
         conn.close()

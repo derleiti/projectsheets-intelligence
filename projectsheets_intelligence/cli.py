@@ -34,8 +34,11 @@ def _parse_granted(raw: str) -> list:
     return granted
 
 
-def _build_store(db: str | None, seed_demo: bool):
-    store = PersistentStore(db) if db else Store()
+def _build_store(db: str | None, seed_demo: bool, artifact_dir=None):
+    if db:
+        store = PersistentStore(db, artifact_dir=artifact_dir)
+    else:
+        store = Store(artifact_dir=artifact_dir)
     if seed_demo and 1 not in store.projects:
         store.add_project(Project(
             id=1, name="projectsheets-intelligence",
@@ -79,6 +82,9 @@ def main(argv=None) -> int:
 
     p_serve = sub.add_parser("serve", help="HTTP MCP server (POST /v1/mcp)")
     p_serve.add_argument("--db", help="SQLite database path (persistence)")
+    p_serve.add_argument("--artifact-dir",
+                         help="artifact byte storage dir "
+                              "(default: <db-dir>/artifacts)")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8765)
     p_serve.add_argument("--granted-projects", default="1",
@@ -120,6 +126,9 @@ def main(argv=None) -> int:
 
     p_stdio = sub.add_parser("stdio", help="stdio JSON-RPC server")
     p_stdio.add_argument("--db", help="SQLite database path (persistence)")
+    p_stdio.add_argument("--artifact-dir",
+                         help="artifact byte storage dir "
+                              "(default: <db-dir>/artifacts)")
     p_stdio.add_argument("--granted-projects", default="1")
     p_stdio.add_argument("--agent-id", default="stdio-agent")
     p_stdio.add_argument("--seed-demo", action="store_true")
@@ -167,7 +176,8 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 2
     granted = _parse_granted(args.granted_projects)
-    store = _build_store(args.db, args.seed_demo)
+    store = _build_store(args.db, args.seed_demo,
+                         artifact_dir=getattr(args, "artifact_dir", None))
     doc_hosts = ([h.strip().lower() for h in
                   args.doc_allowed_hosts.split(",") if h.strip()]
                  if getattr(args, "doc_allowed_hosts", None) else None)

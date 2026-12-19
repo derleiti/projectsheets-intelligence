@@ -55,3 +55,10 @@ Slice 6 adds `registry.py` (Evidence/Knowledge layer): versioned doc
 sources mixed into `Store`, persisted as SQLite schema v2 entities,
 exposed as `intel_doc_*` tools; `errors.py` holds the shared error and
 secret-guard helpers to avoid import cycles.
+
+Research Slice 1 adds `artifacts.py` (Evidence layer): immutable
+artifacts mixed into `Store`, bytes on disk under random names beside
+the DB (metadata-only SQLite snapshot, schema v3), exposed as
+`intel_artifact_*` tools (28 total). Register is idempotent per
+project+SHA-256+kind; get/verify are read-scope and audit-logged;
+deletion is owner-tombstone only, never an MCP tool.

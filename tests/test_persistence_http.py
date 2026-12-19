@@ -9,7 +9,7 @@ import threading
 import unittest
 
 from projectsheets_intelligence.core import (Agent, IntelligenceError, Project)
-from projectsheets_intelligence.http_server import serve
+from projectsheets_intelligence.http_server import MAX_BODY_BYTES, serve
 from projectsheets_intelligence.mcp_server import MCPServer
 from projectsheets_intelligence.persistence import PersistentStore
 
@@ -160,7 +160,7 @@ class HttpTests(unittest.TestCase):
                          "projectsheets-intelligence")
         status, body = self.rpc("tools/list")
         names = [t["name"] for t in body["result"]["tools"]]
-        self.assertEqual(len(names), 24)  # +5 intel_doc_* (Slice 6)
+        self.assertEqual(len(names), 28)  # +5 intel_doc_*, +4 intel_artifact_*
         self.assertTrue(all(n.startswith("intel_") for n in names))
 
     def test_tools_call_read_and_write_persisted(self):
@@ -207,7 +207,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(body["error"]["code"], -32700)
 
         status, body = self.request(
-            "POST", "/v1/mcp", raw="x" * 1_000_001)
+            "POST", "/v1/mcp", raw="x" * (MAX_BODY_BYTES + 1))
         self.assertEqual(status, 413)
         self.assertEqual(body["error"]["code"], "too_large")
 
