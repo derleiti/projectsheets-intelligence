@@ -70,3 +70,16 @@ checks identical to `intel_doc_*`; foreign artifact ids return the
 same `not_found` as unknown ids. No agent delete tool; owner
 tombstone removes bytes and keeps metadata + audit. Retention
 unlimited by default.
+
+Bug-hunt protocol (Research Slice 2): findings are untrusted data with
+an instruction boundary; reproduction steps are never executed
+server-side and there is no auto-fix/merge/deploy or board-entry
+creation. All text fields are length-bounded (repro steps max 20 x 500
+chars), secret-scanned, and injection-flagged. Fingerprint dedup is
+server-computed per project+hunt. Self-confirmation is rejected:
+`confirmed` requires one independent reproduced review, `fixed`
+requires fix commit + passed regression test. Critical/security
+findings require a same-project evidence artifact; foreign
+hunt/finding/artifact ids return the same `not_found` as unknown ids.
+Hunt close is creator- or admin-scope-only; every create/report/
+review/transition/close is audit-logged.

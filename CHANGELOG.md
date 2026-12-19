@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Research Slice 2 (draft): Structured Bug-Hunt Protocol —
+  `intel_bughunt_*`/`intel_finding_*` MCP tools (8 new, 36 total),
+  project-bound hunts, server-side fingerprint dedup, independent
+  review (no self-confirmation, confirmed = 1 reproduced review),
+  fixed gate (fix commit + passed regression test), critical/security
+  evidence-artifact requirement, secret/injection guards, SQLite
+  schema v4 with v3 rollback. Repro steps never executed server-side,
+  no auto board entry. Draft PR only; merge/deploy need Markus's go.
 - Research Slice 1 (draft): Artifact Registry — `intel_artifact_*` MCP
   tools (register/get/list/verify, 28 tools total), immutable
   project-bound artifacts, server-computed SHA-256, idempotency per

@@ -21,6 +21,7 @@ from typing import Any
 SCHEMA_VERSION = "1.0"
 from .errors import SECRET_KEY, IntelligenceError, assert_no_secrets, redact  # noqa: E402,F401
 from .artifacts import ArtifactMixin  # noqa: E402
+from .bughunt import BugHuntMixin  # noqa: E402
 from .registry import RegistryMixin  # noqa: E402
 VERIFICATION = {"verified", "assumption", "proposal"}
 DEP_KINDS = {"project", "library", "api", "mcp", "provider", "build", "release"}
@@ -96,7 +97,7 @@ class Agent:
     history: list = field(default_factory=list)  # {task, result: success|failure}
 
 
-class Store(RegistryMixin, ArtifactMixin):
+class Store(RegistryMixin, ArtifactMixin, BugHuntMixin):
     def __init__(self, artifact_dir=None):
         self.projects: dict[Any, Project] = {}
         self.memory: dict[str, MemoryItem] = {}
@@ -112,6 +113,9 @@ class Store(RegistryMixin, ArtifactMixin):
         self.artifacts: dict[str, dict] = {}      # Research Slice 1 registry
         self.artifact_dir = artifact_dir          # None = in-memory bytes
         self._artifact_bytes: dict[str, bytes] = {}
+        self.bug_hunts: dict[str, dict] = {}      # Research Slice 2
+        self.findings: dict[str, dict] = {}
+        self.finding_reviews: dict[str, dict] = {}
         self._seq = 0
 
     def _id(self, prefix: str) -> str:

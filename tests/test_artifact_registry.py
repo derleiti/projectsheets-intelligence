@@ -219,7 +219,7 @@ class ArtifactStorageTests(unittest.TestCase):
             ).fetchone()[0]
             conn.close()
             self.assertEqual(int(version), DB_SCHEMA_VERSION)
-            self.assertEqual(DB_SCHEMA_VERSION, 3)
+            self.assertEqual(DB_SCHEMA_VERSION, 4)  # v4: bug hunts
             rollback_to_v2(db)
             conn = sqlite3.connect(db)
             kinds = {r[0] for r in conn.execute(
@@ -242,7 +242,7 @@ class ArtifactMcpTests(unittest.TestCase):
 
     def test_tools_annotations_and_scope_split(self):
         by_name = {t["name"]: t for t in TOOLS}
-        self.assertEqual(len(TOOLS), 28)
+        self.assertEqual(len(TOOLS), 36)
         reg = by_name["intel_artifact_register"]["annotations"]
         self.assertFalse(reg["readOnlyHint"])
         self.assertTrue(reg["idempotentHint"])

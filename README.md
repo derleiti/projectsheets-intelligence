@@ -107,6 +107,24 @@ SQLite snapshot (schema v3, additive, v2 rollback helper). Retention
 is unlimited until the owner deletes (tombstone; no agent delete tool).
 28 `intel_*` tools total. Board entry 308.
 
+## Research Slice 2: Bug-Hunt Protocol (draft)
+Project-bound bug hunts with deduplicated, independently reviewable
+findings. MCP: `intel_bughunt_create`/`intel_bughunt_close` (write),
+`intel_bughunt_list` (read, with finding counts),
+`intel_finding_report` (write, idempotent via server-side fingerprint
+over normalized title+category+component+signature),
+`intel_finding_list`/`intel_finding_get` (read),
+`intel_finding_review` (write; reviewer != reporter),
+`intel_finding_transition` (write). Defaults (Markus 2026-12-19):
+hunt per project, `confirmed` needs one independent reproduced review
+on a checked commit, severity low/medium/high/critical, no automatic
+board entry (optional `entry_id` reference only). `fixed` requires
+fix commit + `test_result=passed` + regression-test reference;
+critical/security findings require a Slice 1 evidence artifact from
+the same project. Reproduction steps are data and are never executed
+server-side. SQLite schema v4 (additive, v3 rollback helper).
+36 `intel_*` tools total.
+
 ## Not yet
 Production integration and deployment (gated proposal, see
 docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's

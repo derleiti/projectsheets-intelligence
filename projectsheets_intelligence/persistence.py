@@ -23,7 +23,7 @@ from dataclasses import asdict
 from .core import (Agent, IntelligenceError, MemoryItem, Project, Store, Task,
                    assert_no_secrets)
 
-DB_SCHEMA_VERSION = 3  # v2: doc registry; v3: artifact metadata (additive)
+DB_SCHEMA_VERSION = 4  # v2: docs; v3: artifacts; v4: bug hunts (additive)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -90,6 +90,9 @@ class PersistentStore(Store):
             "health_reports": self.health_reports,
             "doc_sources": list(self.doc_sources.values()),
             "artifacts": list(self.artifacts.values()),
+            "bug_hunts": list(self.bug_hunts.values()),
+            "findings": list(self.findings.values()),
+            "finding_reviews": list(self.finding_reviews.values()),
             "doc_revisions": self.doc_revisions,
             "seq": self._seq,
         }
@@ -101,7 +104,8 @@ class PersistentStore(Store):
             snap = self._snapshot()
             rows = []
             for kind in ("projects", "memory", "tasks", "agents", "knowledge",
-                         "doc_sources", "artifacts"):
+                         "doc_sources", "artifacts", "bug_hunts", "findings",
+                         "finding_reviews"):
                 for item in snap[kind]:
                     rows.append((kind, json.dumps(item["id"]),
                                  json.dumps(item.get("project_id")),
@@ -151,6 +155,13 @@ class PersistentStore(Store):
         # v1/v2 databases have no artifact entities: additive, defaults empty.
         for a in data.get("artifacts", []):
             self.artifacts[a["id"]] = a
+        # v1-v3 databases have no bug-hunt entities: additive, empty.
+        for h in data.get("bug_hunts", []):
+            self.bug_hunts[h["id"]] = h
+        for f in data.get("findings", []):
+            self.findings[f["id"]] = f
+        for r in data.get("finding_reviews", []):
+            self.finding_reviews[r["id"]] = r
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='seq'").fetchone()
         self._seq = int(row[0]) if row else 0
@@ -233,6 +244,21 @@ class PersistentStore(Store):
     def tombstone_artifact(self, *args, **kwargs):
         return self._mutate(super().tombstone_artifact, *args, **kwargs)
 
+    def create_bughunt(self, *args, **kwargs):
+        return self._mutate(super().create_bughunt, *args, **kwargs)
+
+    def close_bughunt(self, *args, **kwargs):
+        return self._mutate(super().close_bughunt, *args, **kwargs)
+
+    def report_finding(self, *args, **kwargs):
+        return self._mutate(super().report_finding, *args, **kwargs)
+
+    def review_finding(self, *args, **kwargs):
+        return self._mutate(super().review_finding, *args, **kwargs)
+
+    def transition_finding(self, *args, **kwargs):
+        return self._mutate(super().transition_finding, *args, **kwargs)
+
 
 def rollback_to_v1(path: str) -> None:
     """Roll a v2/v3 database back to schema v1: drop doc/artifact entities and
@@ -243,7 +269,8 @@ def rollback_to_v1(path: str) -> None:
         with conn:
             conn.execute(
                 "DELETE FROM entities WHERE kind IN "
-                "('doc_sources', 'doc_revisions', 'artifacts')")
+                "('doc_sources', 'doc_revisions', 'artifacts', 'bug_hunts', "
+                "'findings', 'finding_reviews')")
             conn.execute(
                 "INSERT OR REPLACE INTO meta VALUES ('schema_version', '1')")
     finally:
@@ -258,8 +285,24 @@ def rollback_to_v2(path: str) -> None:
     try:
         with conn:
             conn.execute(
-                "DELETE FROM entities WHERE kind = 'artifacts'")
+                "DELETE FROM entities WHERE kind IN ('artifacts', "
+                "'bug_hunts', 'findings', 'finding_reviews')")
             conn.execute(
                 "INSERT OR REPLACE INTO meta VALUES ('schema_version', '2')")
+    finally:
+        conn.close()
+
+
+def rollback_to_v3(path: str) -> None:
+    """Roll a v4 database back to schema v3: drop bug-hunt entities and
+    reset the schema marker, preserving all v3 data. Backup first."""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM entities WHERE kind IN "
+                "('bug_hunts', 'findings', 'finding_reviews')")
+            conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('schema_version', '3')")
     finally:
         conn.close()

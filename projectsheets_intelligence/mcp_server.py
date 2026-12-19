@@ -153,13 +153,90 @@ TOOLS = [
           "(audit-logged).",
           {**PID, "artifact_id": {"type": "string"}},
           ["project_id", "artifact_id"], True),
+    _tool("intel_bughunt_create",
+          "Create a project-bound bug hunt (scope + base commit; optional "
+          "board entry_id reference only, never creates a board entry).",
+          {**PID, "title": {"type": "string"}, "scope": {"type": "string"},
+           "base_commit": {"type": "string"},
+           "entry_id": {"type": ["integer", "string"]}},
+          ["project_id", "title", "scope", "base_commit"], False),
+    _tool("intel_bughunt_list",
+          "List bug hunts in granted project with finding counts (paginated).",
+          {**PID, "status": {"type": "string", "enum": ["open", "closed"]},
+           **PAGE}, ["project_id"], True),
+    _tool("intel_bughunt_close",
+          "Close a bug hunt (creator or owner/admin scope only).",
+          {**PID, "hunt_id": {"type": "string"}},
+          ["project_id", "hunt_id"], False),
+    _tool("intel_finding_report",
+          "Report a bug finding (server-side fingerprint dedup per hunt; "
+          "critical/security needs an evidence artifact). Reproduction "
+          "steps are data and are NEVER executed server-side.",
+          {**PID, "hunt_id": {"type": "string"},
+           "title": {"type": "string"},
+           "severity": {"type": "string",
+                        "enum": ["low", "medium", "high", "critical"]},
+           "category": {"type": "string",
+                        "enum": ["correctness", "security", "performance",
+                                 "ux", "docs", "other"]},
+           "component": {"type": "string"},
+           "signature": {"type": "string"},
+           "commit": {"type": "string"},
+           "environment": {"type": "object"},
+           "repro_steps": {"type": "array", "items": {"type": "string"},
+                           "minItems": 1, "maxItems": 20},
+           "expected": {"type": "string"}, "actual": {"type": "string"},
+           "evidence_artifact_ids": {"type": "array",
+                                     "items": {"type": "string"}},
+           "regression_test": {"type": "string"},
+           "entry_id": {"type": ["integer", "string"]}},
+          ["project_id", "hunt_id", "title", "severity", "category",
+           "component", "commit", "repro_steps", "expected", "actual"],
+          False, idempotent=True),
+    _tool("intel_finding_list",
+          "List findings (filter hunt/status/severity, paginated).",
+          {**PID, "hunt_id": {"type": "string"},
+           "status": {"type": "string"}, "severity": {"type": "string"},
+           **PAGE}, ["project_id"], True),
+    _tool("intel_finding_get",
+          "Get a finding with its reviews and pinned evidence refs.",
+          {**PID, "finding_id": {"type": "string"}},
+          ["project_id", "finding_id"], True),
+    _tool("intel_finding_review",
+          "Independently review a finding (reviewer != reporter; verdict "
+          "reproduced/not_reproducible/needs_info on a checked commit). "
+          "Reproduction steps are never executed server-side.",
+          {**PID, "finding_id": {"type": "string"},
+           "verdict": {"type": "string",
+                       "enum": ["reproduced", "not_reproducible",
+                                "needs_info"]},
+           "checked_commit": {"type": "string"},
+           "notes": {"type": "string"},
+           "evidence_artifact_ids": {"type": "array",
+                                     "items": {"type": "string"}}},
+          ["project_id", "finding_id", "verdict", "checked_commit"], False),
+    _tool("intel_finding_transition",
+          "Transition a finding (confirmed needs one independent "
+          "reproduced review; fixed needs fix_commit + "
+          "test_result=passed + regression test; duplicate/wontfix/"
+          "re-report per protocol).",
+          {**PID, "finding_id": {"type": "string"},
+           "to_status": {"type": "string",
+                         "enum": ["reported", "confirmed", "fixed",
+                                  "wontfix", "duplicate"]},
+           "fix_commit": {"type": "string"},
+           "test_result": {"type": "string"},
+           "regression_test": {"type": "string"},
+           "duplicate_of": {"type": "string"},
+           "notes": {"type": "string"}},
+          ["project_id", "finding_id", "to_status"], False),
 ]
 
 
 class MCPServer:
     def __init__(self, store: Store, granted_projects, agent_id="anonymous",
                  github_client=None, doc_allowed_hosts=None,
-                 doc_resolver=None, doc_fetcher=None):
+                 doc_resolver=None, doc_fetcher=None, is_owner=False):
         self.github = github_client or GitHubClient()
         self.doc_allowed_hosts = (tuple(doc_allowed_hosts)
                                   if doc_allowed_hosts is not None
@@ -169,6 +246,7 @@ class MCPServer:
         self.store = store
         self.granted = set(granted_projects)
         self.agent_id = agent_id
+        self.is_owner = is_owner  # admin scope: close/confirm bypass
 
     def handle(self, request: dict) -> dict | None:
         method, rid = request.get("method"), request.get("id")
@@ -325,6 +403,47 @@ class MCPServer:
         elif name == "intel_artifact_verify":
             out = s.verify_artifact(args["artifact_id"], pid,
                                     actor=self.agent_id)
+        elif name == "intel_bughunt_create":
+            out = s.create_bughunt(pid, args["title"], args["scope"],
+                                   args["base_commit"], actor=self.agent_id,
+                                   entry_id=args.get("entry_id"))
+        elif name == "intel_bughunt_list":
+            out = s.list_bughunts(pid, status=args.get("status"), **page)
+        elif name == "intel_bughunt_close":
+            out = s.close_bughunt(args["hunt_id"], pid, actor=self.agent_id,
+                                  is_owner=self.is_owner)
+        elif name == "intel_finding_report":
+            out = s.report_finding(
+                pid, args["hunt_id"], args["title"], args["severity"],
+                args["category"], args["component"], args["commit"],
+                args["repro_steps"], args["expected"], args["actual"],
+                reporter=self.agent_id, signature=args.get("signature", ""),
+                environment=args.get("environment"),
+                evidence_artifact_ids=args.get("evidence_artifact_ids"),
+                regression_test=args.get("regression_test", ""),
+                entry_id=args.get("entry_id"))
+        elif name == "intel_finding_list":
+            out = s.list_findings(pid, hunt_id=args.get("hunt_id"),
+                                  status=args.get("status"),
+                                  severity=args.get("severity"), **page)
+        elif name == "intel_finding_get":
+            out = s.get_finding(args["finding_id"], pid)
+        elif name == "intel_finding_review":
+            out = s.review_finding(
+                args["finding_id"], pid, reviewer=self.agent_id,
+                verdict=args["verdict"],
+                checked_commit=args["checked_commit"],
+                notes=args.get("notes", ""),
+                evidence_artifact_ids=args.get("evidence_artifact_ids"))
+        elif name == "intel_finding_transition":
+            out = s.transition_finding(
+                args["finding_id"], pid, actor=self.agent_id,
+                to_status=args["to_status"],
+                fix_commit=args.get("fix_commit"),
+                test_result=args.get("test_result"),
+                regression_test=args.get("regression_test"),
+                duplicate_of=args.get("duplicate_of"),
+                notes=args.get("notes", ""), is_owner=self.is_owner)
         else:  # pragma: no cover
             raise IntelligenceError("not_found", f"unimplemented tool: {name}")
         text_out = out
