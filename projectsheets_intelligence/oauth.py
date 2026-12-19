@@ -26,6 +26,11 @@ import urllib.request
 from dataclasses import dataclass, field
 
 MAX_INTROSPECTION_BYTES = 64_000
+# Explicit UA: the urllib default ("Python-urllib/x.y") is blocked by
+# Cloudflare (error 1010) in front of the production introspection
+# endpoint, which made every gateway intel_* call fail auth_unavailable
+# (live-verified 2026-12-19).
+USER_AGENT = "projectsheets-intelligence/0.5.0"
 
 
 class AuthError(Exception):
@@ -136,6 +141,8 @@ def _require_https_or_localhost(url: str):
 
 
 def _default_fetcher(url, body: bytes, headers: dict, timeout: float):
+    headers = {**headers, "User-Agent": headers.get("User-Agent")
+               or USER_AGENT}
     req = urllib.request.Request(url, data=body, headers=headers,
                                  method="POST")
     try:
@@ -173,7 +180,8 @@ class IntrospectionClient:
         body = urllib.parse.urlencode(
             {"token": token, "token_type_hint": "access_token"}).encode()
         headers = {"Content-Type": "application/x-www-form-urlencoded",
-                   "Accept": "application/json"}
+                   "Accept": "application/json",
+                   "User-Agent": USER_AGENT}
         client_id = os.environ.get(c.client_id_env)
         client_secret = os.environ.get(c.client_secret_env)
         if client_id:

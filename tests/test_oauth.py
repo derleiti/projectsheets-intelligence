@@ -11,7 +11,9 @@ import urllib.request
 from projectsheets_intelligence.core import Project, Store
 from projectsheets_intelligence.http_server import serve
 from projectsheets_intelligence.mcp_server import MCPServer
-from projectsheets_intelligence.oauth import OAuthConfig
+from projectsheets_intelligence.oauth import (USER_AGENT,
+                                               IntrospectionClient,
+                                               OAuthConfig)
 
 ISSUER = "https://projectsheets.ailinux.me/oauth"
 RESOURCE = "https://intel.example.test/v1/mcp"
@@ -194,6 +196,28 @@ class OAuthHTTPTest(unittest.TestCase):
             OAuthConfig(resource="http://evil.test/v1/mcp",
                         authorization_servers=[ISSUER],
                         introspection_url="https://a.test/i")
+
+
+class IntrospectionUserAgentTest(unittest.TestCase):
+    """Regression 2026-12-19: no UA -> urllib default -> Cloudflare
+    error 1010 at the production introspection endpoint -> gateway
+    intel_* tools unavailable. The request must carry our UA."""
+
+    def test_introspection_request_carries_user_agent(self):
+        seen = {}
+
+        def capturing_fetcher(url, body, headers, timeout):
+            seen.update(headers)
+            return 200, json.dumps(claims()).encode()
+
+        config = OAuthConfig(
+            resource=RESOURCE, authorization_servers=[ISSUER],
+            introspection_url="https://projectsheets.ailinux.me/oauth/introspect",
+            fetcher=capturing_fetcher)
+        principal = IntrospectionClient(config).authenticate("read-token")
+        self.assertEqual(principal.subject, "agent-x")
+        self.assertEqual(seen.get("User-Agent"), USER_AGENT)
+        self.assertNotIn("Python-urllib", seen.get("User-Agent", ""))
 
 
 if __name__ == "__main__":
