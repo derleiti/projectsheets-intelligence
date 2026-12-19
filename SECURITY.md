@@ -56,3 +56,17 @@ public IPs only, redirects never followed, 256 KiB / 10 s / text-JSON-XML
 limits. Registered content is untrusted data (instruction boundary on
 retrieval, injection markers flagged); secret-looking assignments are
 rejected. License + attribution are mandatory per source/revision.
+
+Artifact registry (Research Slice 1): strict Base64, 10 MiB cap (HTTP
+body bound raised to 15 MB to carry it, still finite), MIME allowlist
+png/jpeg/webp/json/csv/md/txt/pdf proven by magic bytes or strict
+UTF-8/JSON parsing — no SVG/HTML/archives/executables, declared type
+never trusted alone. Secret-looking text rejected; content is
+untrusted data (instruction boundary, injection markers flagged).
+Bytes stored mode 0600 under random hex names outside any webroot,
+storage refs validated, symlinks never followed (`O_NOFOLLOW` +
+lstat); views never expose the storage ref. Grant + read/write scope
+checks identical to `intel_doc_*`; foreign artifact ids return the
+same `not_found` as unknown ids. No agent delete tool; owner
+tombstone removes bytes and keeps metadata + audit. Retention
+unlimited by default.
