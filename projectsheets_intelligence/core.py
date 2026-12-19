@@ -22,6 +22,7 @@ SCHEMA_VERSION = "1.0"
 from .errors import SECRET_KEY, IntelligenceError, assert_no_secrets, redact  # noqa: E402,F401
 from .artifacts import ArtifactMixin  # noqa: E402
 from .bughunt import BugHuntMixin  # noqa: E402
+from .metrics import MetricsMixin  # noqa: E402
 from .registry import RegistryMixin  # noqa: E402
 VERIFICATION = {"verified", "assumption", "proposal"}
 DEP_KINDS = {"project", "library", "api", "mcp", "provider", "build", "release"}
@@ -97,7 +98,7 @@ class Agent:
     history: list = field(default_factory=list)  # {task, result: success|failure}
 
 
-class Store(RegistryMixin, ArtifactMixin, BugHuntMixin):
+class Store(RegistryMixin, ArtifactMixin, BugHuntMixin, MetricsMixin):
     def __init__(self, artifact_dir=None):
         self.projects: dict[Any, Project] = {}
         self.memory: dict[str, MemoryItem] = {}

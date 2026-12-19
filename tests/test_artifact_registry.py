@@ -242,7 +242,7 @@ class ArtifactMcpTests(unittest.TestCase):
 
     def test_tools_annotations_and_scope_split(self):
         by_name = {t["name"]: t for t in TOOLS}
-        self.assertEqual(len(TOOLS), 36)
+        self.assertEqual(len(TOOLS), 39)
         reg = by_name["intel_artifact_register"]["annotations"]
         self.assertFalse(reg["readOnlyHint"])
         self.assertTrue(reg["idempotentHint"])

@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- Research Slice 3 (draft): Metrics -- `intel_metrics_project` /
+  `intel_metrics_agent` / `intel_metrics_overview` MCP tools (3 new,
+  39 total, all read-only), read-only on-read aggregation over
+  bug-hunt/artifacts/knowledge/audit/health with binding honesty
+  rules (source + n per metric, fraction + small_sample below n=5,
+  median durations, null + reason instead of invented zeros, stale
+  health never fresh, truncated flag at the scan cap), Weg A board
+  metrics null + source_unavailable, no agent ranking, no contents,
+  foreign project = not_found. Draft PR only; merge/deploy need
+  Markus's go. Board entry 310.
 - Research Slice 2 (draft): Structured Bug-Hunt Protocol —
   `intel_bughunt_*`/`intel_finding_*` MCP tools (8 new, 36 total),
   project-bound hunts, server-side fingerprint dedup, independent

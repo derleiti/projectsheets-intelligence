@@ -160,7 +160,7 @@ class HttpTests(unittest.TestCase):
                          "projectsheets-intelligence")
         status, body = self.rpc("tools/list")
         names = [t["name"] for t in body["result"]["tools"]]
-        self.assertEqual(len(names), 36)  # +5 doc, +4 artifact, +8 bug-hunt
+        self.assertEqual(len(names), 39)  # +5 doc, +4 artifact, +8 bug-hunt, +3 metrics
         self.assertTrue(all(n.startswith("intel_") for n in names))
 
     def test_tools_call_read_and_write_persisted(self):
