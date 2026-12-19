@@ -5,7 +5,15 @@ Collaborative, reproducible bug hunts: a hunt is bound to one project
 fingerprint, and a finding is only ``confirmed`` after one independent
 review (reviewer != reporter) reproduced it on a stated commit.
 ``fixed`` additionally requires a fix commit, a passed regression test
-result, and a regression-test reference. Evidence is linked by Slice 1
+result, a regression-test reference, and a Slice 1 evidence artifact
+(no self-attested fixes). Every transition is persisted on the finding
+(actor, note, fix/test data) and in the audit log. Dedup merges new
+reports (severity only escalates, evidence unions, linked report kept)
+and reopens fixed/wontfix/duplicate findings on regression. Reviews on
+a different commit than the finding's need an explicit deviation
+reason; a later not_reproducible verdict never silently downgrades a
+confirmed finding (conflict is flagged; two distinct reviewers can
+downgrade reproduced -> not_reproducible). Evidence is linked by Slice 1
 artifact id (same project only), never pasted as free text.
 
 Security boundaries (see SECURITY.md):
@@ -30,6 +38,7 @@ from .errors import IntelligenceError, assert_no_secrets, redact
 from .registry import scan_content
 
 SEVERITIES = {"low", "medium", "high", "critical"}
+_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 CATEGORIES = {"correctness", "security", "performance", "ux", "docs",
               "other"}
 FINDING_STATUSES = {"reported", "reproduced", "not_reproducible",
@@ -136,7 +145,13 @@ class BugHuntMixin:
         view = self._view(finding)
         # Pinned evidence refs (id#hash) so links stay verifiable.
         view["evidence_refs"] = [
-            f"{aid}#{self.artifacts[aid]['sha256'][:16]}"
+            f"{aid}#{self.artifacts[aid]['sha256']}"
+            for aid in finding["evidence_artifact_ids"]
+            if aid in self.artifacts]
+        view["evidence_status"] = [
+            {"artifact_id": aid,
+             "sha256": self.artifacts[aid]["sha256"],
+             "tombstoned": self.artifacts[aid]["status"] == "deleted"}
             for aid in finding["evidence_artifact_ids"]
             if aid in self.artifacts]
         if with_reviews:
@@ -161,6 +176,8 @@ class BugHuntMixin:
         if entry_id is not None and (isinstance(entry_id, bool) or
                                      not isinstance(entry_id, (int, str))):
             raise IntelligenceError("invalid", "entry_id must be int or string")
+        if entry_id is not None:
+            self._text("entry_id", str(entry_id), 200, markers=markers)
         hunt = {
             "id": str(uuid.uuid4()), "project_id": project_id,
             "title": title, "scope": scope, "base_commit": base_commit,
@@ -265,6 +282,8 @@ class BugHuntMixin:
         if entry_id is not None and (isinstance(entry_id, bool) or
                                      not isinstance(entry_id, (int, str))):
             raise IntelligenceError("invalid", "entry_id must be int or string")
+        if entry_id is not None:
+            self._text("entry_id", str(entry_id), 200, markers=markers)
         evidence = self._evidence_ids(project_id, evidence_artifact_ids)
         if (severity == "critical" or category == "security") and not evidence:
             raise IntelligenceError(
@@ -276,11 +295,52 @@ class BugHuntMixin:
                          if f["project_id"] == project_id
                          and f["hunt_id"] == hunt["id"]
                          and f["fingerprint"] == fingerprint), None)
-        if existing is not None:    # dedup: no second finding
-            self.log(reporter, "finding.report.dedup",
-                     {"id": existing["id"], "hunt_id": hunt["id"]})
-            return {**self._finding_view(existing), "deduplicated": True}
         ts = float(now) if now is not None else time.time()
+        if existing is not None:    # dedup: merge, never discard new info
+            escalated = _SEVERITY_RANK[severity] > \
+                _SEVERITY_RANK[existing["severity"]]
+            if escalated:
+                existing["severity"] = severity
+            for aid in evidence:
+                if aid not in existing["evidence_artifact_ids"] and \
+                        len(existing["evidence_artifact_ids"]) < \
+                        MAX_EVIDENCE_ARTIFACTS:
+                    existing["evidence_artifact_ids"].append(aid)
+            for marker in markers:
+                if marker not in existing["injection_markers"]:
+                    existing["injection_markers"].append(marker)
+            existing.setdefault("reports", []).append({
+                "reporter": reporter, "commit": commit,
+                "severity": severity, "repro_steps": steps,
+                "expected": expected, "actual": actual,
+                "environment": env, "evidence_artifact_ids": evidence,
+                "regression_test": regression_test, "entry_id": entry_id,
+                "injection_markers": markers, "created_at": ts})
+            reopened = existing["status"] in (
+                "fixed", "wontfix", "duplicate", "not_reproducible")
+            if reopened:  # regression: old fix stays in transitions
+                previous = existing["status"]
+                existing["status"] = "reported"
+                existing["duplicate_of"] = None
+                existing.setdefault("transitions", []).append({
+                    "from": previous, "to": "reported", "actor": reporter,
+                    "notes": "reopened by duplicate report (regression)",
+                    "fix_commit": None, "test_result": None,
+                    "regression_test": regression_test,
+                    "duplicate_of": None,
+                    "evidence_artifact_ids": evidence,
+                    "injection_markers": markers, "created_at": ts})
+                self.log(reporter, "finding.reopen",
+                         {"id": existing["id"], "from": previous,
+                          "to": "reported", "commit": commit})
+            existing["updated_at"] = ts
+            self.log(reporter, "finding.report.dedup",
+                     {"id": existing["id"], "hunt_id": hunt["id"],
+                      "severity": existing["severity"],
+                      "escalated": escalated, "reopened": reopened,
+                      "commit": commit})
+            return {**self._finding_view(existing), "deduplicated": True,
+                    "escalated": escalated, "reopened": reopened}
         finding = {
             "id": str(uuid.uuid4()), "hunt_id": hunt["id"],
             "project_id": project_id, "title": title,
@@ -291,7 +351,9 @@ class BugHuntMixin:
             "evidence_artifact_ids": evidence,
             "regression_test": regression_test, "status": "reported",
             "duplicate_of": None, "reporter": reporter,
-            "entry_id": entry_id, "fix_commit": None,
+            "entry_id": entry_id, "fix_commit": None, "test_result": None,
+            "transition_note": "", "transitions": [], "reports": [],
+            "review_conflict": False, "not_reproducible_conflicts": 0,
             "injection_markers": markers,
             "created_at": ts, "updated_at": ts,
         }
@@ -330,7 +392,8 @@ class BugHuntMixin:
 
     def review_finding(self, finding_id, project_id, reviewer, verdict,
                        checked_commit, notes="",
-                       evidence_artifact_ids=None, now=None):
+                       evidence_artifact_ids=None,
+                       commit_deviation_reason="", now=None):
         finding = self._finding(finding_id, project_id)
         hunt = self._hunt(finding["hunt_id"], project_id)
         if hunt["status"] == "closed":
@@ -350,6 +413,15 @@ class BugHuntMixin:
         markers: list = []
         notes = self._text("notes", notes, 2000, required=False,
                            markers=markers)
+        deviation = self._text("commit_deviation_reason",
+                               commit_deviation_reason, 1000,
+                               required=False, markers=markers)
+        if verdict in ("reproduced", "not_reproducible") and \
+                checked_commit.casefold() != finding["commit"].casefold() \
+                and not deviation:
+            raise IntelligenceError(
+                "invalid", "checked_commit differs from finding commit; "
+                           "provide commit_deviation_reason")
         evidence = self._evidence_ids(project_id, evidence_artifact_ids)
         if verdict in ("reproduced", "not_reproducible") and \
                 reviewer == finding["reporter"]:
@@ -361,6 +433,7 @@ class BugHuntMixin:
             "project_id": project_id, "reviewer": reviewer,
             "verdict": verdict, "checked_commit": checked_commit,
             "notes": notes, "evidence_artifact_ids": evidence,
+            "commit_deviation_reason": deviation,
             "injection_markers": markers,
             "created_at": float(now) if now is not None else time.time(),
         }
@@ -372,6 +445,25 @@ class BugHuntMixin:
                 finding["status"] == "reported":
             # Stays visible/listable; never silently dropped.
             finding["status"] = "not_reproducible"
+        elif verdict == "not_reproducible" and finding["status"] in (
+                "reproduced", "confirmed"):
+            # Conflict rule: confirmed is never auto-downgraded; the
+            # conflict is flagged/counted. reproduced downgrades only
+            # after two distinct independent not_reproducible reviewers.
+            finding["review_conflict"] = True
+            finding["not_reproducible_conflicts"] = \
+                finding.get("not_reproducible_conflicts", 0) + 1
+            nr_reviewers = {r["reviewer"]
+                            for r in self.finding_reviews.values()
+                            if r["finding_id"] == finding["id"]
+                            and r["verdict"] == "not_reproducible"
+                            and r["reviewer"] != finding["reporter"]}
+            if finding["status"] == "reproduced" and \
+                    len(nr_reviewers) >= 2:
+                finding["status"] = "not_reproducible"
+            self.log(reviewer, "finding.review.conflict",
+                     {"id": finding["id"], "status": finding["status"],
+                      "conflicts": finding["not_reproducible_conflicts"]})
         finding["updated_at"] = review["created_at"]
         self.log(reviewer, "finding.review",
                  {"id": finding["id"], "verdict": verdict,
@@ -382,7 +474,8 @@ class BugHuntMixin:
     def transition_finding(self, finding_id, project_id, actor, to_status,
                            fix_commit=None, test_result=None,
                            regression_test=None, duplicate_of=None,
-                           notes="", is_owner=False, now=None):
+                           notes="", evidence_artifact_ids=None,
+                           is_owner=False, now=None):
         finding = self._finding(finding_id, project_id)
         hunt = self._hunt(finding["hunt_id"], project_id)
         if hunt["status"] == "closed":
@@ -392,7 +485,10 @@ class BugHuntMixin:
                 "invalid", f"to_status must be one of "
                            f"{sorted(FINDING_STATUSES)}")
         actor = self._text("actor", actor, 200)
-        notes = self._text("notes", notes, 2000, required=False)
+        markers: list = []
+        notes = self._text("notes", notes, 2000, required=False,
+                           markers=markers)
+        evidence = self._evidence_ids(project_id, evidence_artifact_ids)
         current = finding["status"]
         if to_status == "confirmed":
             if current != "reproduced":
@@ -423,12 +519,24 @@ class BugHuntMixin:
                 raise IntelligenceError(
                     "invalid", "fixed requires test_result='passed'")
             reg = self._text("regression_test", regression_test, 500,
-                             required=False) or finding["regression_test"]
+                             required=False,
+                             markers=markers) or finding["regression_test"]
             if not reg or reg.casefold() == "none":
                 raise IntelligenceError(
                     "invalid", "fixed requires a regression_test reference")
+            if not evidence:
+                raise IntelligenceError(
+                    "invalid", "fixed requires at least one evidence "
+                               "artifact (test/CI proof); self-attested "
+                               "test_result is not sufficient")
             finding["fix_commit"] = fix_commit
+            finding["test_result"] = test_result
             finding["regression_test"] = reg
+            for aid in evidence:
+                if aid not in finding["evidence_artifact_ids"] and \
+                        len(finding["evidence_artifact_ids"]) < \
+                        MAX_EVIDENCE_ARTIFACTS:
+                    finding["evidence_artifact_ids"].append(aid)
         elif to_status == "duplicate":
             if current in ("fixed", "duplicate"):
                 raise IntelligenceError(
@@ -458,7 +566,25 @@ class BugHuntMixin:
                 "invalid", f"{to_status} is set via intel_finding_review, "
                            "not transition")
         finding["status"] = to_status
-        finding["updated_at"] = float(now) if now is not None else time.time()
+        ts = float(now) if now is not None else time.time()
+        finding["updated_at"] = ts
+        finding["transition_note"] = notes
+        for marker in markers:
+            if marker not in finding["injection_markers"]:
+                finding["injection_markers"].append(marker)
+        record = {"from": current, "to": to_status, "actor": actor,
+                  "notes": notes,
+                  "fix_commit": finding.get("fix_commit")
+                  if to_status == "fixed" else None,
+                  "test_result": test_result if to_status == "fixed"
+                  else None,
+                  "regression_test": finding.get("regression_test")
+                  if to_status == "fixed" else regression_test,
+                  "duplicate_of": finding.get("duplicate_of")
+                  if to_status == "duplicate" else None,
+                  "evidence_artifact_ids": evidence,
+                  "injection_markers": markers, "created_at": ts}
+        finding.setdefault("transitions", []).append(record)
         self.log(actor, "finding.transition",
-                 {"id": finding["id"], "from": current, "to": to_status})
+                 {"id": finding["id"], **record})
         return self._finding_view(finding, with_reviews=True)

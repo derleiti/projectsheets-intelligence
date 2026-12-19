@@ -77,8 +77,12 @@ server-side and there is no auto-fix/merge/deploy or board-entry
 creation. All text fields are length-bounded (repro steps max 20 x 500
 chars), secret-scanned, and injection-flagged. Fingerprint dedup is
 server-computed per project+hunt. Self-confirmation is rejected:
-`confirmed` requires one independent reproduced review, `fixed`
-requires fix commit + passed regression test. Critical/security
+`confirmed` requires one independent reproduced review (checked commit
+bound to the finding commit, deviation reason required otherwise),
+`fixed` requires fix commit + passed regression test + a same-project
+evidence artifact; transition notes/test data are persisted and
+audit-logged. Dedup never discards new reports (escalation, evidence
+union, linked report, regression reopen). Critical/security
 findings require a same-project evidence artifact; foreign
 hunt/finding/artifact ids return the same `not_found` as unknown ids.
 Hunt close is creator- or admin-scope-only; every create/report/

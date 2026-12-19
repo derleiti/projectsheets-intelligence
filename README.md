@@ -119,9 +119,17 @@ over normalized title+category+component+signature),
 hunt per project, `confirmed` needs one independent reproduced review
 on a checked commit, severity low/medium/high/critical, no automatic
 board entry (optional `entry_id` reference only). `fixed` requires
-fix commit + `test_result=passed` + regression-test reference;
-critical/security findings require a Slice 1 evidence artifact from
-the same project. Reproduction steps are data and are never executed
+fix commit + `test_result=passed` + regression-test reference + a
+Slice 1 evidence artifact (no self-attested fixes); every transition
+(actor, note, fix/test data) is persisted on the finding and in the
+audit log. Dedup merges reports (severity only escalates, evidence
+unions, linked report kept) and reopens fixed/wontfix/duplicate
+findings on regression. Reviews must check the finding's commit or
+state a deviation reason; a later not_reproducible verdict flags a
+conflict instead of silently downgrading a confirmed finding (two
+distinct reviewers can downgrade reproduced). Evidence refs carry the
+full SHA-256 and mark tombstoned artifacts. Critical/security
+findings require a Slice 1 evidence artifact from the same project. Reproduction steps are data and are never executed
 server-side. SQLite schema v4 (additive, v3 rollback helper).
 36 `intel_*` tools total.
 

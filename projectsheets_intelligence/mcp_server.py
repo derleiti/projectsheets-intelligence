@@ -204,7 +204,8 @@ TOOLS = [
           ["project_id", "finding_id"], True),
     _tool("intel_finding_review",
           "Independently review a finding (reviewer != reporter; verdict "
-          "reproduced/not_reproducible/needs_info on a checked commit). "
+          "reproduced/not_reproducible/needs_info; checked_commit must "
+          "equal the finding commit or carry commit_deviation_reason). "
           "Reproduction steps are never executed server-side.",
           {**PID, "finding_id": {"type": "string"},
            "verdict": {"type": "string",
@@ -212,14 +213,16 @@ TOOLS = [
                                 "needs_info"]},
            "checked_commit": {"type": "string"},
            "notes": {"type": "string"},
+           "commit_deviation_reason": {"type": "string"},
            "evidence_artifact_ids": {"type": "array",
                                      "items": {"type": "string"}}},
           ["project_id", "finding_id", "verdict", "checked_commit"], False),
     _tool("intel_finding_transition",
           "Transition a finding (confirmed needs one independent "
           "reproduced review; fixed needs fix_commit + "
-          "test_result=passed + regression test; duplicate/wontfix/"
-          "re-report per protocol).",
+          "test_result=passed + regression test + evidence artifact; "
+          "duplicate/wontfix/re-report per protocol; transition data "
+          "is persisted and audit-logged).",
           {**PID, "finding_id": {"type": "string"},
            "to_status": {"type": "string",
                          "enum": ["reported", "confirmed", "fixed",
@@ -228,6 +231,8 @@ TOOLS = [
            "test_result": {"type": "string"},
            "regression_test": {"type": "string"},
            "duplicate_of": {"type": "string"},
+           "evidence_artifact_ids": {"type": "array",
+                                     "items": {"type": "string"}},
            "notes": {"type": "string"}},
           ["project_id", "finding_id", "to_status"], False),
 ]
@@ -434,6 +439,8 @@ class MCPServer:
                 verdict=args["verdict"],
                 checked_commit=args["checked_commit"],
                 notes=args.get("notes", ""),
+                commit_deviation_reason=args.get(
+                    "commit_deviation_reason", ""),
                 evidence_artifact_ids=args.get("evidence_artifact_ids"))
         elif name == "intel_finding_transition":
             out = s.transition_finding(
@@ -443,6 +450,7 @@ class MCPServer:
                 test_result=args.get("test_result"),
                 regression_test=args.get("regression_test"),
                 duplicate_of=args.get("duplicate_of"),
+                evidence_artifact_ids=args.get("evidence_artifact_ids"),
                 notes=args.get("notes", ""), is_owner=self.is_owner)
         else:  # pragma: no cover
             raise IntelligenceError("not_found", f"unimplemented tool: {name}")
