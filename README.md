@@ -81,6 +81,17 @@ python -m projectsheets_intelligence serve --seed-demo --granted-projects 1 \
   --oauth-introspection-url https://projectsheets.ailinux.me/oauth/introspect
 ```
 
+## Slice 6: Documentation & Knowledge Registry (draft)
+Versioned, hash-pinned documentation sources with revision history,
+freshness/change detection, dedup, license/attribution preservation and
+project/dependency/skill associations. MCP: `intel_doc_register` (write),
+`intel_doc_get`/`intel_doc_search`/`intel_doc_validate`/`intel_doc_history`
+(read). Fetch is https-only, host-allowlisted (`--doc-allowed-hosts`),
+SSRF-guarded, size/time/content-type bounded, redirects never followed;
+content is untrusted data with an explicit instruction boundary.
+SQLite schema v2 (additive, v1 rollback helper). Design + Rattle pilot
+notes: docs/KNOWLEDGE-REGISTRY.md.
+
 ## Not yet
 Production integration and deployment (gated proposal, see
 docs/INTEGRATION-PROPOSAL.md). Production changes require Markus's

@@ -49,3 +49,10 @@ rendering (XSS-tested with script payloads in names/titles). Responses carry
 CSP `default-src 'none'; style-src 'unsafe-inline'`, `X-Content-Type-Options:
 nosniff` and `Referrer-Policy: no-referrer`. Lists are bounded
 (limit clamped to 100).
+
+Knowledge registry (Slice 6): doc-source fetch is https-only, port 443,
+host-allowlisted (operator `--doc-allowed-hosts`), DNS must resolve to
+public IPs only, redirects never followed, 256 KiB / 10 s / text-JSON-XML
+limits. Registered content is untrusted data (instruction boundary on
+retrieval, injection markers flagged); secret-looking assignments are
+rejected. License + attribution are mandatory per source/revision.
