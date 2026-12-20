@@ -76,7 +76,8 @@ def _p90(values):
     vals = sorted(values)
     if len(vals) < 10:
         return None
-    idx = min(len(vals) - 1, int(0.9 * len(vals)))
+    # nearest-rank: ceil(0.9 * n) - 1 (LOW-8, was int(0.9*n))
+    idx = min(len(vals) - 1, -(-9 * len(vals) // 10) - 1)
     return float(vals[idx])
 
 
@@ -150,6 +151,20 @@ class MetricsMixin:
             return items[:self.metrics_scan_cap], True
         return items, False
 
+    def _capped(self, iterable):
+        """Collect at most scan-cap items from an iterable, stopping
+        early once the cap is exceeded (MEDIUM-4: no unbounded
+        materialisation, truncated flag instead of silent partials)."""
+        out = []
+        for item in iterable:
+            if len(out) >= self.metrics_scan_cap:
+                return out, True
+            out.append(item)
+        return out, False
+
+    def _over_cap(self, count):
+        return count > self.metrics_scan_cap
+
     @staticmethod
     def _in(ts, start, end):
         return ts is not None and start <= float(ts) < end
@@ -161,10 +176,15 @@ class MetricsMixin:
                       if f["project_id"] in project_ids
                       and self._in(f.get("created_at"), start, end)]
         cohort, truncated = self._scan(cohort_all)
+        # HIGH-1: reviews only count inside the window, like findings.
+        reviews_capped, rev_trunc = self._capped(
+            r for r in self.finding_reviews.values()
+            if r.get("project_id") in project_ids
+            and self._in(r.get("created_at"), start, end))
+        truncated = truncated or rev_trunc
         reviews_by_finding = {}
-        for r in self.finding_reviews.values():
-            if r.get("project_id") in project_ids:
-                reviews_by_finding.setdefault(r["finding_id"], []).append(r)
+        for r in reviews_capped:
+            reviews_by_finding.setdefault(r["finding_id"], []).append(r)
         by_status = Counter(f["status"] for f in cohort)
         by_severity = Counter(f["severity"] for f in cohort)
         reviewed = [f for f in cohort
@@ -176,18 +196,28 @@ class MetricsMixin:
         to_confirmed, to_fixed, conf_to_fixed = [], [], []
         regressions = 0
         fixed_attested = fixed_total = 0
-        for f in self.findings.values():
-            if f["project_id"] not in project_ids:
-                continue
-            for t in f.get("transitions", []):
-                if t.get("to") == "reported" and t.get("from") in (
-                        "fixed", "wontfix", "duplicate",
-                        "not_reproducible") \
-                        and self._in(t.get("created_at"), start, end):
-                    regressions += 1
+        # HIGH-1 + MEDIUM-4: transitions are window-filtered and the
+        # transition scan is capped with a truncated flag.
+        transitions, trans_trunc = self._capped(
+            (f, t) for f in self.findings.values()
+            if f["project_id"] in project_ids
+            for t in f.get("transitions", []))
+        truncated = truncated or trans_trunc
+        cohort_ids = {f["id"] for f in cohort}
+        per_finding = {}
+        for f, t in transitions:
+            if t.get("to") == "reported" and t.get("from") in (
+                    "fixed", "wontfix", "duplicate",
+                    "not_reproducible") \
+                    and self._in(t.get("created_at"), start, end):
+                regressions += 1
+            if f["id"] in cohort_ids:
+                per_finding.setdefault(f["id"], []).append(t)
         for f in cohort:
             conf_ts = fix_ts = None
-            for t in f.get("transitions", []):
+            for t in per_finding.get(f["id"], []):
+                if not self._in(t.get("created_at"), start, end):
+                    continue
                 if t.get("to") == "confirmed" and conf_ts is None:
                     conf_ts = float(t["created_at"])
                 if t.get("to") == "fixed":
@@ -216,15 +246,32 @@ class MetricsMixin:
         # not recorded anywhere, so that number stays null + reason.
         hunt_ids = {h["id"] for h in self.bug_hunts.values()
                     if h["project_id"] in project_ids}
-        escalations = sum(
-            1 for e in self.audit
+        esc_entries, esc_trunc = self._capped(
+            e for e in self.audit
             if e.get("action") == "finding.report.dedup"
             and self._in(e.get("ts"), start, end)
             and (e.get("detail") or {}).get("hunt_id") in hunt_ids
             and (e.get("detail") or {}).get("escalated"))
+        truncated = truncated or esc_trunc
+        escalations = len(esc_entries)
+        project_findings = [f for f in self.findings.values()
+                            if f["project_id"] in project_ids]
+        truncated = truncated or self._over_cap(len(project_findings))
         data_start = min((float(f["created_at"])
-                          for f in self.findings.values()
-                          if f["project_id"] in project_ids), default=None)
+                          for f in project_findings), default=None)
+        # MEDIUM-3: missing conflict counter is unknown, not 0.
+        conflict_known = [f for f in cohort
+                          if f.get("not_reproducible_conflicts")
+                          is not None]
+        if len(conflict_known) < len(cohort):
+            nr_conflicts = self._metric(
+                None, "count", src, len(conflict_known),
+                reason="not_recorded",
+                missing=len(cohort) - len(conflict_known))
+        else:
+            nr_conflicts = self._metric(
+                sum(int(f["not_reproducible_conflicts"])
+                    for f in cohort), "count", src, len(cohort))
         return {
             "source": src, "data_start": _iso(data_start),
             "truncated": truncated,
@@ -253,9 +300,7 @@ class MetricsMixin:
             "review_conflicts": self._metric(
                 sum(1 for f in cohort if f.get("review_conflict")),
                 "count", src, len(cohort)),
-            "not_reproducible_conflicts": self._metric(
-                sum(int(f.get("not_reproducible_conflicts") or 0)
-                    for f in cohort), "count", src, len(cohort)),
+            "not_reproducible_conflicts": nr_conflicts,
             "reviews_per_finding": self._duration(
                 [len(reviews_by_finding.get(f["id"], []))
                  for f in reviewed], src) | {"unit": "reviews"},
@@ -271,11 +316,30 @@ class MetricsMixin:
                      if a["project_id"] in project_ids
                      and self._in(a.get("created_at"), start, end)]
         items, truncated = self._scan(items_all)
-        sizes = [int(a.get("size_bytes") or 0) for a in items]
+        # MEDIUM-3: missing size_bytes is unknown, not 0.
+        sizes = [int(a["size_bytes"]) for a in items
+                 if a.get("size_bytes") is not None]
+        size_missing = len(items) - len(sizes)
+        if size_missing:
+            total_size = self._metric(None, "bytes", src, len(sizes),
+                                      reason="not_recorded",
+                                      missing=size_missing)
+            median_size = {**self._metric(None, "bytes", src,
+                                          len(sizes),
+                                          reason="not_recorded",
+                                          missing=size_missing,
+                                          p90_seconds=None)}
+        else:
+            total_size = self._metric(sum(sizes), "bytes", src,
+                                      len(items))
+            median_size = {**self._duration(sizes, src),
+                           "unit": "bytes"}
         tombstoned = sum(1 for a in items if a.get("status") == "deleted")
+        project_artifacts = [a for a in self.artifacts.values()
+                             if a["project_id"] in project_ids]
+        truncated = truncated or self._over_cap(len(project_artifacts))
         data_start = min((float(a["created_at"])
-                          for a in self.artifacts.values()
-                          if a["project_id"] in project_ids), default=None)
+                          for a in project_artifacts), default=None)
         return {
             "source": src, "data_start": _iso(data_start),
             "truncated": truncated,
@@ -283,10 +347,8 @@ class MetricsMixin:
             "by_kind": dict(Counter(a["kind"] for a in items)),
             "by_status": dict(Counter(a.get("status", "active")
                                       for a in items)),
-            "total_size_bytes": self._metric(sum(sizes), "bytes", src,
-                                             len(items)),
-            "median_size_bytes": {
-                **self._duration(sizes, src), "unit": "bytes"},
+            "total_size_bytes": total_size,
+            "median_size_bytes": median_size,
             "tombstone_rate": self._rate(tombstoned, len(items), src),
             "per_agent": dict(Counter(str(a.get("created_by"))
                                       for a in items)),
@@ -309,14 +371,19 @@ class MetricsMixin:
         unverified_ages = [now - ts for s, ts in items if s != "verified"]
         doc_ids = {d["id"] for d in self.doc_sources.values()
                    if d.get("project_id") in project_ids}
-        rev_counts = Counter(r.get("source_id")
-                             for r in self.doc_revisions
-                             if r.get("source_id") in doc_ids)
+        # LOW-7 + MEDIUM-4: revisions window-filtered and capped.
+        revisions, rev_trunc = self._capped(
+            r for r in self.doc_revisions
+            if r.get("source_id") in doc_ids
+            and self._in(r.get("recorded_at"), start, end))
+        truncated = truncated or rev_trunc
+        rev_counts = Counter(r.get("source_id") for r in revisions)
         per_doc = [rev_counts.get(d, 0) for d in doc_ids]
         starts = [float(m.created_at) for m in self.memory.values()
                   if m.project_id in project_ids]
         starts += [float(k["ts"]) for k in self.knowledge.values()
                    if k.get("project_id") in project_ids and k.get("ts")]
+        truncated = truncated or self._over_cap(len(starts))
         return {
             "source": src, "data_start": _iso(min(starts, default=None)),
             "truncated": truncated,
@@ -351,14 +418,19 @@ class MetricsMixin:
 
     def _metrics_audit(self, project_ids, start, end, agent_id=None):
         src = "audit_log"
-        entries_all = [e for e in self.audit
-                       if self._in(e.get("ts"), start, end)
-                       and self._audit_project(e) in project_ids
-                       and (agent_id is None
-                            or e.get("actor") == agent_id)]
-        entries, truncated = self._scan(entries_all)
+        entries, truncated = self._capped(
+            e for e in self.audit
+            if self._in(e.get("ts"), start, end)
+            and self._audit_project(e) in project_ids
+            and (agent_id is None or e.get("actor") == agent_id))
+        # LOW-6: data_start is project-scoped, not global. The min is a
+        # single pass without materialisation; exceeding the scan cap
+        # still flags the section truncated (MEDIUM-4).
+        truncated = truncated or self._over_cap(len(self.audit))
         data_start = min((float(e["ts"]) for e in self.audit
-                          if e.get("ts") is not None), default=None)
+                          if e.get("ts") is not None
+                          and self._audit_project(e) in project_ids),
+                         default=None)
         return {
             "source": src, "data_start": _iso(data_start),
             "truncated": truncated,
@@ -406,8 +478,13 @@ class MetricsMixin:
                 "effective_status": "stale" if stale else ci_status,
                 "counted_fresh": not stale,
                 "fetched_at": _iso(report["fetched_at"])}
+        fetched = [float(r["fetched_at"]) for pid in project_ids
+                   for r in [self.health_reports.get(str(pid))]
+                   if r and r.get("fetched_at") is not None]
         return {
             "source": src, "stale_after_seconds": STALE_AFTER_SECONDS,
+            "data_start": _iso(min(fetched, default=None)),
+            "truncated": False,
             "per_project": per_project,
             "fresh_snapshot_share": self._rate(fresh, known, src),
         }
@@ -473,28 +550,36 @@ class MetricsMixin:
                                                now)
         granted = set(granted_projects)
         src = "findings/reviews/artifacts/knowledge"
-        findings = [f for f in self.findings.values()
-                    if f["project_id"] in granted
-                    and f.get("reporter") == agent_id
-                    and self._in(f.get("created_at"), start, end)]
-        reviews = [r for r in self.finding_reviews.values()
-                   if r.get("project_id") in granted
-                   and r.get("reviewer") == agent_id
-                   and self._in(r.get("created_at"), start, end)]
-        artifacts = [a for a in self.artifacts.values()
-                     if a["project_id"] in granted
-                     and str(a.get("created_by")) == agent_id
-                     and self._in(a.get("created_at"), start, end)]
-        knowledge = [k for k in self.knowledge.values()
-                     if k.get("project_id") in granted
-                     and k.get("author") == agent_id
-                     and self._in(k.get("ts"), start, end)]
-        knowledge += [m for m in self.memory.values()
-                      if m.project_id in granted and m.author == agent_id
-                      and self._in(m.created_at, start, end)]
+        # MEDIUM-4: every activity collection is scan-capped.
+        findings, t1 = self._capped(
+            f for f in self.findings.values()
+            if f["project_id"] in granted
+            and f.get("reporter") == agent_id
+            and self._in(f.get("created_at"), start, end))
+        reviews, t2 = self._capped(
+            r for r in self.finding_reviews.values()
+            if r.get("project_id") in granted
+            and r.get("reviewer") == agent_id
+            and self._in(r.get("created_at"), start, end))
+        artifacts, t3 = self._capped(
+            a for a in self.artifacts.values()
+            if a["project_id"] in granted
+            and str(a.get("created_by")) == agent_id
+            and self._in(a.get("created_at"), start, end))
+        knowledge, t4 = self._capped(
+            k for k in self.knowledge.values()
+            if k.get("project_id") in granted
+            and k.get("author") == agent_id
+            and self._in(k.get("ts"), start, end))
+        mem, t5 = self._capped(
+            m for m in self.memory.values()
+            if m.project_id in granted and m.author == agent_id
+            and self._in(m.created_at, start, end))
+        knowledge = knowledge + mem
+        activity_truncated = t1 or t2 or t3 or t4 or t5
         verdicts = Counter(r.get("verdict") for r in reviews)
         activity = {
-            "source": src,
+            "source": src, "truncated": activity_truncated,
             "findings_reported": self._metric(len(findings), "count",
                                               src, len(findings)),
             "findings_by_status": dict(Counter(f["status"]
@@ -519,8 +604,18 @@ class MetricsMixin:
                          date_to=None, limit=50, offset=0, now=None):
         start, end, now = self._metrics_window(days, date_from, date_to,
                                                now)
-        limit = max(1, min(int(limit), 100))
-        offset = max(0, int(offset))
+        # MEDIUM-5: malformed pagination is invalid, never a crash.
+        for field, value in (("limit", limit), ("offset", offset)):
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or int(value) != value:
+                raise IntelligenceError(
+                    "invalid", f"{field} must be an integer")
+        if limit < 1 or offset < 0:
+            raise IntelligenceError(
+                "invalid", "limit must be >= 1 and offset >= 0")
+        limit = min(int(limit), 100)
+        offset = int(offset)
         pids = sorted(set(granted_projects), key=str)
         page = pids[offset:offset + limit]
         rows = []

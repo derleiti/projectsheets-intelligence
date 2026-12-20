@@ -189,6 +189,158 @@ class MetricsTest(unittest.TestCase):
         self.assertTrue(bh["truncated"])
         self.assertEqual(bh["findings_total"]["value"], 3)
 
+    def test_transitions_and_reviews_outside_window_ignored(self):
+        # HIGH-1: review/confirm/fix after the window end (and a
+        # review before the window start) must not count.
+        s = self.store
+        ev = artifact(s)
+        f = finding(s, self.hunt["id"], "late", now=NOW - 10 * DAY)
+        s.review_finding(f["id"], 1, reviewer="agent-b",
+                         verdict="reproduced", checked_commit=COMMIT,
+                         now=NOW + DAY)
+        s.transition_finding(f["id"], 1, actor="agent-b",
+                             to_status="confirmed", now=NOW + DAY)
+        s.transition_finding(f["id"], 1, actor="agent-a",
+                             to_status="fixed", fix_commit=FIX,
+                             test_result="passed",
+                             evidence_artifact_ids=[ev["id"]],
+                             now=NOW + 2 * DAY)
+        f2 = finding(s, self.hunt["id"], "early-review",
+                     now=NOW - 10 * DAY)
+        s.review_finding(f2["id"], 1, reviewer="agent-b",
+                         verdict="reproduced", checked_commit=COMMIT,
+                         now=NOW - 40 * DAY)
+        bh = self.project(days=30)["bughunt"]
+        self.assertEqual(bh["findings_total"]["value"], 2)
+        self.assertIsNone(bh["confirm_rate"]["value"])
+        self.assertEqual(bh["confirm_rate"]["reason"], "no_data")
+        self.assertIsNone(
+            bh["duration_reported_to_confirmed"]["value"])
+        self.assertIsNone(bh["duration_reported_to_fixed"]["value"])
+        self.assertIsNone(
+            bh["fixed_independent_attestation_rate"]["value"])
+        self.assertIsNone(bh["second_agent_review_share"]["value"])
+        # Same events inside a wider window do count.
+        bh2 = self.project(date_from=NOW - 60 * DAY,
+                           date_to=NOW + 10 * DAY)["bughunt"]
+        self.assertEqual(bh2["confirm_rate"]["fraction"], "1/2")
+
+    def test_foreign_agent_id_forbidden_self_view_ok(self):
+        # HIGH-2: no cross-agent metrics, no ranking by the back door.
+        srv = MCPServer(self.store, granted_projects=[1],
+                        agent_id="agent-a")
+        def call(agent_id):
+            return srv.handle(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "intel_metrics_agent",
+                            "arguments": {"agent_id": agent_id}}})
+        resp = call("agent-b")
+        self.assertTrue(resp["result"]["isError"])
+        self.assertEqual(resp["result"]["structuredContent"]
+                         ["error"]["code"], "forbidden")
+        self.assertFalse(call("agent-a")["result"]["isError"])
+
+    def test_missing_fields_null_plus_reason_not_zero(self):
+        # MEDIUM-3: unknown is null + reason, never a silent 0.
+        s = self.store
+        f = finding(s, self.hunt["id"], "legacy", now=NOW - DAY)
+        del s.findings[f["id"]]["not_reproducible_conflicts"]
+        bh = self.project()["bughunt"]
+        self.assertIsNone(bh["not_reproducible_conflicts"]["value"])
+        self.assertEqual(bh["not_reproducible_conflicts"]["reason"],
+                         "not_recorded")
+        self.assertEqual(bh["not_reproducible_conflicts"]["missing"], 1)
+        ev = artifact(s)
+        s.artifacts[ev["id"]]["size_bytes"] = None
+        art = self.project()["artifacts"]
+        self.assertIsNone(art["total_size_bytes"]["value"])
+        self.assertEqual(art["total_size_bytes"]["reason"],
+                         "not_recorded")
+        self.assertIsNone(art["median_size_bytes"]["value"])
+        self.assertEqual(art["median_size_bytes"]["reason"],
+                         "not_recorded")
+
+    def test_scan_cap_all_sections_truncated(self):
+        # MEDIUM-4: cap applies to reviews/audit/knowledge/agent too.
+        s = self.store
+        for i in range(4):
+            f = finding(s, self.hunt["id"], f"c{i}", now=NOW - DAY)
+            s.review_finding(f["id"], 1, reviewer="agent-b",
+                             verdict="reproduced",
+                             checked_commit=COMMIT, now=NOW - DAY)
+            s.publish_knowledge(1, f"k{i}", "body", "origin",
+                                "agent-a")
+        s.metrics_scan_cap = 2
+        sec = self.project()
+        self.assertTrue(sec["bughunt"]["truncated"])
+        self.assertTrue(sec["audit"]["truncated"])
+        self.assertTrue(sec["knowledge"]["truncated"])
+        agent = s.metrics_agent("agent-a", [1], now=NOW)
+        self.assertTrue(agent["activity"]["truncated"])
+
+    def test_malformed_pagination_invalid_not_crash(self):
+        # MEDIUM-5: bad limit/offset -> structured invalid, server
+        # keeps answering afterwards.
+        srv = MCPServer(self.store, granted_projects=[1],
+                        agent_id="agent-a")
+        def call(name, args):
+            return srv.handle(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": name, "arguments": args}})
+        for name, args in (
+                ("intel_metrics_overview", {"limit": "abc"}),
+                ("intel_metrics_overview", {"offset": "x"}),
+                ("intel_metrics_overview", {"limit": True}),
+                ("intel_metrics_overview", {"offset": -1}),
+                ("intel_metrics_overview", {"limit": 0}),
+                ("intel_memory_list",
+                 {"project_id": 1, "limit": "abc"}),
+                ("intel_project_context",
+                 {"project_id": 1, "max_chars": "lots"})):
+            resp = call(name, args)
+            self.assertTrue(resp["result"]["isError"], (name, args))
+            self.assertEqual(resp["result"]["structuredContent"]
+                             ["error"]["code"], "invalid")
+        with self.assertRaises(IntelligenceError):
+            self.store.metrics_overview([1], limit="abc", now=NOW)
+        pong = srv.handle({"jsonrpc": "2.0", "id": 2,
+                           "method": "ping", "params": {}})
+        self.assertEqual(pong["result"], {})
+
+    def test_p90_nearest_rank_and_doc_revision_window(self):
+        # LOW-8: p90 of 1..10 is 9 (nearest-rank), not 10.
+        self.assertEqual(
+            self.store._duration(list(range(1, 11)), "x")
+            ["p90_seconds"], 9.0)
+        # LOW-7: doc revisions outside the window do not count.
+        s = self.store
+        s.doc_sources["doc1"] = {"id": "doc1", "project_id": 1}
+        s.doc_revisions.append({"source_id": "doc1",
+                                "recorded_at": NOW - DAY})
+        s.doc_revisions.append({"source_id": "doc1",
+                                "recorded_at": NOW - 90 * DAY})
+        know = self.project(days=30)["knowledge"]
+        self.assertEqual(know["doc_revisions_per_doc"]["value"], 1.0)
+
+    def test_audit_data_start_project_scoped_health_data_start(self):
+        # LOW-6/LOW-9.
+        s = self.store
+        s.audit.append({"ts": NOW - 300 * DAY, "actor": "x",
+                        "action": "other.project",
+                        "detail": {"project_id": 2}})
+        audit = self.project()["audit"]
+        self.assertNotIn("2020", audit["data_start"] or "")
+        from datetime import datetime, timezone
+        start = datetime.fromisoformat(audit["data_start"]).timestamp()
+        self.assertGreater(start, NOW - 300 * DAY)
+        health = s.project_health(
+            1, {"ci": {"status": "success",
+                       "finished_at": NOW - DAY}}, now=NOW - DAY)
+        s.record_health(1, health)
+        sec = self.project()["health"]
+        self.assertIsNotNone(sec["data_start"])
+        self.assertFalse(sec["truncated"])
+
     def test_regression_and_knowledge_and_audit(self):
         s = self.store
         ev = artifact(s)
