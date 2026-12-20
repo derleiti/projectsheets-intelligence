@@ -256,17 +256,21 @@ TOOLS = [
           "to exclusive, UTC. No contents/titles.",
           {**PID, **WINDOW}, ["project_id"], True),
     _tool("intel_metrics_agent",
-          "Read-only single-agent metrics aggregated only over the "
-          "caller's granted projects (no comparison, no ranking, no "
-          "contents, no activity timeline). Same window/honesty rules "
-          "as intel_metrics_project.",
+          "Read-only self-view metrics for the calling agent only "
+          "(agent_id must equal the caller; foreign agent_id is "
+          "forbidden -- no comparison, no ranking, no contents, no "
+          "activity timeline), aggregated only over the caller's "
+          "granted projects. Same window/honesty rules as "
+          "intel_metrics_project.",
           {"agent_id": {"type": "string"}, **WINDOW}, ["agent_id"], True),
     _tool("intel_metrics_overview",
           "Read-only compact metrics for all granted projects "
           "(paginated, max 100/page, sorted by project_id, no quality "
           "ranking). Same window/honesty rules as "
           "intel_metrics_project.",
-          {**{k: v for k, v in WINDOW.items() if k != "sections"}, **PAGE}, [], True),
+          {**{k: v for k, v in WINDOW.items() if k != "sections"},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+           "offset": {"type": "integer", "minimum": 0}}, [], True),
 ]
 
 
@@ -308,6 +312,16 @@ class MCPServer:
             result = {"isError": True,
                       "structuredContent": {"error": {"code": exc.code, "message": exc.message}},
                       "content": [{"type": "text", "text": f"{exc.code}: {exc.message}"}]}
+        except (ValueError, TypeError, KeyError) as exc:
+            # MEDIUM-5: malformed arguments must never kill the stdio
+            # server; they are a structured invalid error instead.
+            result = {"isError": True,
+                      "structuredContent": {"error": {
+                          "code": "invalid",
+                          "message": f"malformed arguments: {exc}"}},
+                      "content": [{"type": "text",
+                                   "text": f"invalid: malformed "
+                                           f"arguments: {exc}"}]}
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
     @staticmethod
@@ -330,16 +344,37 @@ class MCPServer:
                                     "project not granted to this agent; cross-project "
                                     "disclosure denied")
 
+    @staticmethod
+    def _int_arg(args, field, default, minimum=None, maximum=None):
+        """MEDIUM-5: validate integer arguments; malformed values are
+        a structured invalid error, never an uncaught ValueError."""
+        value = args.get(field, default)
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or int(value) != value:
+            raise IntelligenceError("invalid",
+                                    f"{field} must be an integer")
+        value = int(value)
+        if minimum is not None and value < minimum:
+            raise IntelligenceError("invalid",
+                                    f"{field} must be >= {minimum}")
+        if maximum is not None:
+            value = min(value, maximum)
+        return value
+
     def _call(self, name, args):
         known = {t["name"] for t in TOOLS}
         if name not in known:
             raise IntelligenceError("not_found", f"unknown tool: {name}")
         self._authorize(args, name)  # server-side authorization on every call
         s, pid = self.store, args.get("project_id")
-        page = {"limit": min(int(args.get("limit", 50)), 200),
-                "offset": int(args.get("offset", 0))}
+        page = {"limit": self._int_arg(args, "limit", 50, minimum=1,
+                                       maximum=200),
+                "offset": self._int_arg(args, "offset", 0, minimum=0)}
         if name == "intel_project_context":
-            out = s.project_context(pid, args.get("sections"), int(args.get("max_chars", 20000)))
+            out = s.project_context(
+                pid, args.get("sections"),
+                self._int_arg(args, "max_chars", 20000, minimum=1))
         elif name == "intel_memory_add":
             out = asdict(s.add_memory(pid, args["kind"], args["title"], args["body"],
                                       args["origin"], args["author"],
@@ -494,6 +529,13 @@ class MCPServer:
                 pid, days=args.get("days"), date_from=args.get("from"),
                 date_to=args.get("to"), sections=args.get("sections"))
         elif name == "intel_metrics_agent":
+            # HIGH-2: self-view only. A foreign agent_id would enable
+            # comparison/ranking, which the spec forbids.
+            if args.get("agent_id") != self.agent_id:
+                raise IntelligenceError(
+                    "forbidden",
+                    "agent metrics are self-view only; no comparison "
+                    "or ranking")
             out = s.metrics_agent(
                 args["agent_id"], self.granted, days=args.get("days"),
                 date_from=args.get("from"), date_to=args.get("to"),
@@ -502,8 +544,9 @@ class MCPServer:
             out = s.metrics_overview(
                 self.granted, days=args.get("days"),
                 date_from=args.get("from"), date_to=args.get("to"),
-                limit=min(int(args.get("limit", 50)), 100),
-                offset=int(args.get("offset", 0)))
+                limit=self._int_arg(args, "limit", 50, minimum=1,
+                                    maximum=100),
+                offset=self._int_arg(args, "offset", 0, minimum=0))
         else:  # pragma: no cover
             raise IntelligenceError("not_found", f"unimplemented tool: {name}")
         text_out = out
